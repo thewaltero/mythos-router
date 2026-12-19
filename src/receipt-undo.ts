@@ -2,23 +2,15 @@
 //  mythos-router :: receipt-undo.ts
 //  Replay a verified SWD receipt in reverse — safely.
 //
-//  Design constraints (intentional):
-//   - Receipts store snapshot HASHES, not file content (THREAT_MODEL.md:
-//     "not raw agent input or file contents"). So undo can only fully
-//     reverse a CREATE (by deleting what was created). MODIFY/DELETE would
-//     require the prior content, which is not stored — so they are reported
-//     honestly as not auto-reversible rather than guessed at.
-//   - Undo is itself a verified write: reversal actions run through the same
-//     security policy review + SWDEngine as any other change, and produce a
-//     new receipt. Undo can never bypass the sensitive-file blocklist.
-//   - Fail closed: nothing is written unless the caller explicitly applies,
-//     and a file is only reversed if the working tree still matches what the
-//     receipt produced (no clobbering newer edits) unless `force` is set.
-// ─────────────────────────────────────────────────────────────
+// Prior bytes come from a matching Git blob or an opt-in private snapshot.
+// The plan, receipts and serialized results never need to contain those bytes.
 
+import { findUndoContent } from './undo-content.js';
+import type { WorkspaceContext } from './workspace.js';
 import { SWDEngine, type FileAction, type SWDRunResult } from './swd.js';
 import { reviewActions, type ActionRiskVerdict } from './security-policy.js';
 import {
+  assertReceiptStoreReady,
   createSWDReceipt,
   saveSWDReceipt,
   verifyReceipt,
@@ -31,6 +23,7 @@ import { isGitRepo, getCurrentBranch, getLatestHash } from './git.js';
 import { resolveWorkspace, type WorkspaceInput } from './workspace.js';
 
 export type UndoClassification =
+  | 'restore-content'
   | 'reverse-delete' // original CREATE → reverse by deleting the created file
   | 'skip-not-applied' // original action was not a verified mutation (READ / failed)
   | 'skip-no-content' // MODIFY/DELETE — prior content is not stored in the receipt
@@ -44,6 +37,8 @@ export interface UndoPlanItem {
   reason: string;
   /** Present only when the item is reversible; the action that undoes it. */
   reversal?: FileAction;
+  priorHash?: string;
+  commit?: string;
   /** For skip-no-content under git: a manual command the operator can run. */
   gitHint?: string;
 }
@@ -70,8 +65,6 @@ export interface UndoOutcome {
   plan: UndoPlan;
   execution: UndoExecution;
 }
-
-const NON_MUTATING_STATUSES = new Set(['failed', 'drift']);
 
 function gitContext(rootDir: string): { branch?: string; commit?: string } | undefined {
   if (!isGitRepo(rootDir)) return undefined;
@@ -105,11 +98,20 @@ function classifyFile(
   file: ReceiptFileResult,
   verification: ReceiptFileVerification | undefined,
   force: boolean,
+  workspace: WorkspaceContext,
 ): UndoPlanItem {
   const base = { path: file.path, originalOperation: file.operation };
 
   // Only verified mutations are candidates for reversal.
-  if (file.operation === 'READ' || NON_MUTATING_STATUSES.has(file.status)) {
+  if (
+    !receipt.swd.success ||
+    receipt.swd.rolledBack ||
+    file.operation === 'READ' ||
+    file.status !== 'verified' ||
+    !verifyReceiptIntegrity(receipt) ||
+    !verification ||
+    verification.status === 'unknown'
+  ) {
     return {
       ...base,
       classification: 'skip-not-applied',
@@ -117,18 +119,38 @@ function classifyFile(
     };
   }
 
-  if (file.operation === 'MODIFY' || file.operation === 'DELETE') {
-    const item: UndoPlanItem = {
+  if (['MODIFY', 'PATCH', 'DELETE'].includes(file.operation)) {
+    if (verification.status !== 'ok')
+      return { ...base, classification: 'skip-drifted', reason: 'Working tree differs from the verified state.' };
+    const priorHash = file.before?.sha256;
+    const commit = receipt.git?.commit;
+    if (
+      priorHash &&
+      file.before?.exists &&
+      file.before.path === file.path &&
+      findUndoContent(workspace, file.path, priorHash, commit) !== undefined
+    ) {
+      return {
+        ...base,
+        priorHash,
+        commit,
+        classification: 'restore-content',
+        reason: 'Prior content matches the original SHA-256.',
+        reversal: {
+          operation: file.operation === 'DELETE' ? 'CREATE' : 'MODIFY',
+          path: file.path,
+          intent: 'MUTATE',
+          beforeHash: file.after?.sha256,
+          description: 'Restore verified prior content',
+        },
+      };
+    }
+    return {
       ...base,
       classification: 'skip-no-content',
-      reason:
-        file.operation === 'MODIFY'
-          ? 'Cannot auto-undo a MODIFY: the receipt stores hashes, not the prior file content.'
-          : 'Cannot auto-undo a DELETE: the receipt stores hashes, not the deleted file content.',
+      reason: 'No matching prior text available from Git or local undo storage.',
+      gitHint: gitRestoreHint(receipt, file),
     };
-    const hint = gitRestoreHint(receipt, file);
-    if (hint) item.gitHint = hint;
-    return item;
   }
 
   // CREATE → reverse by deleting the created file, but only if the tree still
@@ -163,6 +185,7 @@ function classifyFile(
       reversal: {
         path: file.path,
         operation: 'DELETE',
+        beforeHash: verification.actual?.sha256,
         intent: 'MUTATE',
         description: `Undo CREATE from receipt ${receipt.id}`,
       },
@@ -190,7 +213,7 @@ export function planUndo(
   const verification = verifyReceipt(receipt, workspace.rootDir);
 
   const items = receipt.files.map((file) =>
-    classifyFile(receipt, file, verificationFor(file.path, verification.files), force),
+    classifyFile(receipt, file, verificationFor(file.path, verification.files), force, workspace),
   );
 
   return {
@@ -218,16 +241,39 @@ export async function executeUndo(
 ): Promise<UndoExecution> {
   const workspace = resolveWorkspace(options.workspace);
   const apply = options.apply === true;
-  const reversalActions = plan.reversible
-    .map((item) => item.reversal)
-    .filter((action): action is FileAction => action !== undefined);
+  const refusal = (reason: string): UndoExecution => ({
+    applied: false,
+    ok: false,
+    blocked: [],
+    errors: [reason],
+  });
+  if (!plan.integrityOk || plan.rolledBack) return refusal('Receipt is invalid or already rolled back.');
+  if (
+    apply &&
+    plan.items.some((i) => i.classification.startsWith('skip-') && i.classification !== 'skip-not-applied')
+  ) {
+    return refusal('Incomplete reversal refused. Review skipped files before restoring manually.');
+  }
+  const reversalActions: FileAction[] = [];
+  for (const item of plan.reversible) {
+    if (!item.reversal) continue;
+    const action = { ...item.reversal };
+    if (item.classification === 'restore-content') {
+      const prior = findUndoContent(workspace, item.path, item.priorHash ?? '', item.commit);
+      if (prior === undefined) return refusal('Prior content is unavailable: ' + item.path);
+      action.content = prior;
+    }
+    reversalActions.push(action);
+  }
 
   const review = reviewActions(reversalActions, workspace.rootDir);
-  const blocked = review.blocked.map(({ action, verdict }: { action: FileAction; verdict: ActionRiskVerdict }) => ({
-    path: action.path,
-    operation: action.operation,
-    reason: verdict.reason,
-  }));
+  const blocked = review.blocked.map(
+    ({ action, verdict }: { action: FileAction; verdict: ActionRiskVerdict }) => ({
+      path: action.path,
+      operation: action.operation,
+      reason: verdict.reason,
+    }),
+  );
 
   // `confirm`-class actions (e.g. DELETE) are permitted because an explicit
   // apply IS the human confirmation; blocked (sensitive) actions never run.
@@ -236,15 +282,16 @@ export async function executeUndo(
     ...review.needsConfirmation.map(({ action }: { action: FileAction }) => action),
   ];
 
-  if (!apply || runnable.length === 0) {
+  if (!apply || blocked.length > 0 || runnable.length === 0) {
     return {
       applied: false,
-      ok: blocked.length === 0,
+      ok: !apply && blocked.length === 0,
       blocked,
       errors: [],
     };
   }
 
+  assertReceiptStoreReady(workspace.rootDir);
   const engine = new SWDEngine({
     rootDir: workspace.rootDir,
     dryRun: false,
@@ -257,16 +304,25 @@ export async function executeUndo(
     applied: true,
     ok: result.success && !result.rolledBack && blocked.length === 0,
     blocked,
-    result,
+    result: {
+      ...result,
+      results: result.results.map((entry) => {
+        const { content, ...action } = entry.action;
+        return { ...entry, action };
+      }),
+    },
     errors: result.errors,
   };
 
-  const receipt = createSWDReceipt({
-    request: `undo:${plan.receiptId}`,
-    summary: `Reverse ${runnable.length} change(s) from receipt ${plan.receiptId}`,
-    result,
-    git: gitContext(workspace.rootDir),
-  }, workspace.rootDir);
+  const receipt = createSWDReceipt(
+    {
+      request: `undo:${plan.receiptId}`,
+      summary: `Reverse ${runnable.length} change(s) from receipt ${plan.receiptId}`,
+      result,
+      git: gitContext(workspace.rootDir),
+    },
+    workspace.rootDir,
+  );
   execution.receipt = {
     id: receipt.id,
     path: saveSWDReceipt(receipt, false, workspace.rootDir),

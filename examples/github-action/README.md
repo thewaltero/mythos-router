@@ -1,67 +1,9 @@
-# GitHub Action
+# Pull request checks
 
-Add a read-only Mythos verification gate to pull requests. `mythos verify --ci`
-does not call a model provider and does not require API keys — it reviews the
-PR diff for risk surfaces and checks receipt integrity + the append-only receipt
-chain.
+Use [mythos-verify.yml](mythos-verify.yml) for a read-only check. Replace the placeholder after `@` with the reviewed 40-character commit SHA of a revision that includes the updated action. If using a fork, set the owner and repository too. Copy the completed workflow to `.github/workflows/` in the target project.
 
-## Reusable action (recommended — 4 lines)
+The action builds the selected source in a temporary directory with its own lockfile. It accepts `strict`, `working-directory`, `base`, `json` and `node-version`. High-severity findings fail the job by default. Warnings fail it when `strict` is true. The old npm version input has been retired.
 
-This repo ships a composite action at its root (`action.yml`), so you can drop
-the gate in without copying a whole workflow:
+[mythos-pr-receipt.yml](mythos-pr-receipt.yml) optionally posts a short, numeric summary for same-repository pull requests. Replace the verifier checkout ref with the full reviewed SHA. The comment excludes raw receipt content and file paths. Forked pull requests still get verification without a comment. The reporting step preserves the verifier's nonzero exit code.
 
-```yaml
-# .github/workflows/mythos.yml
-name: Mythos Verify
-on: pull_request
-jobs:
-  verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0          # needed so Mythos can diff against the base
-      - uses: thewaltero/mythos-router@v1
-        with:
-          strict: true            # optional: fail on warnings too
-```
-
-Pin to a tag (`@v1`, `@v1.21.0`) for stability. Inputs: `strict`,
-`working-directory`, `version` (which npm version to run), `base` (diff ref),
-`json`, and `node-version`.
-
-## Copy-a-workflow alternative
-
-If you'd rather not depend on the action, the standalone workflows below do the
-same thing by calling the CLI directly.
-
-It reviews PR/diff changes for risk surfaces such as:
-
-- package scripts and npm lifecycle hooks
-- GitHub Actions workflows
-- shell/deploy/Docker surfaces
-- `.env`, `.npmrc`, private-key-like files, and high-confidence secrets
-- `.mythos/policy.json` changes
-- changed Mythos receipts
-
-## Workflow
-
-Copy [`mythos-verify.yml`](mythos-verify.yml) into:
-
-```text
-.github/workflows/mythos-verify.yml
-```
-
-The workflow uses:
-
-```bash
-npx -y mythos-router@latest verify --ci
-```
-
-For stricter repositories, change the final command to:
-
-```bash
-npx -y mythos-router@latest verify --ci --strict
-```
-
-`--strict` fails CI on warnings as well as high-severity findings.
+See [CI and release verification](../../docs/CI.md) for troubleshooting.

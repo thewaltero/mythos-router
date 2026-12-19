@@ -25,7 +25,8 @@ export interface OpenAIProviderConfig {
   id: string;                // e.g. 'openai', 'deepseek', 'grok'
   apiKey: string;
   baseUrl: string;           // e.g. 'https://api.openai.com/v1'
-  defaultModel: string;      // e.g. 'gpt-4o', 'deepseek-chat'
+  defaultModel: string;
+  tiers?: Record<string, string>;
   supportsThinking?: boolean; // DeepSeek reasoner, o1/o3 have reasoning
   /**
    * Whether to send `stream_options: { include_usage: true }` on streaming
@@ -46,7 +47,7 @@ export interface OpenAIProviderConfig {
 // `max_tokens` and do not accept the `system` role. Detect them by the
 // canonical "o<digit>" model-name prefix.
 function detectReasoningModel(model: string): boolean {
-  return /^o[0-9]/i.test(model);
+  return /^(?:o[0-9]|gpt-[56])/i.test(model);
 }
 
 function stripTrailingSlashes(value: string): string {
@@ -76,7 +77,8 @@ export class OpenAIProvider implements BaseProvider {
   private baseUrl: string;
   private defaultModel: string;
   private supportsThinking: boolean;
-  private reasoningModel: boolean;
+  private reasoningModel?: boolean;
+  private tiers: Record<string, string>;
   private includeUsage: boolean;
 
   constructor(config: OpenAIProviderConfig) {
@@ -89,7 +91,8 @@ export class OpenAIProvider implements BaseProvider {
       endpointHash: createHash('sha256').update(this.baseUrl).digest('hex').slice(0, 16),
     };
     this.supportsThinking = config.supportsThinking ?? false;
-    this.reasoningModel = config.reasoningModel ?? detectReasoningModel(config.defaultModel);
+    this.reasoningModel = config.reasoningModel;
+    this.tiers = config.tiers ?? {};
     this.includeUsage = config.includeUsageStreamOption ?? true;
 
     const caps: ProviderCapability[] = ['streaming', 'tools'];
@@ -104,6 +107,7 @@ export class OpenAIProvider implements BaseProvider {
   private buildChatMessages(
     messages: Message[],
     systemPrompt?: string,
+    reasoning = false,
   ): Array<Record<string, unknown>> {
     const turns: Array<Record<string, unknown>> = [];
 
@@ -162,7 +166,7 @@ export class OpenAIProvider implements BaseProvider {
 
     const sys = systemPrompt?.trim();
     if (!sys) return turns;
-    const systemRole = this.reasoningModel ? 'developer' : 'system';
+    const systemRole = reasoning ? 'developer' : 'system';
     return [{ role: systemRole, content: sys }, ...turns];
   }
 
@@ -173,16 +177,29 @@ export class OpenAIProvider implements BaseProvider {
     stream: boolean,
   ): Record<string, unknown> {
     const maxTokens = options.maxTokens ?? defaultMaxTokens;
+    const level = options.effort === 'low' || options.effort === 'high' ? options.effort : 'medium';
+    const model = this.tiers[level] || this.defaultModel;
+    const reasoning = this.reasoningModel ?? detectReasoningModel(model);
     const body: Record<string, unknown> = {
-      model: this.defaultModel,
-      messages: this.buildChatMessages(messages, options.systemPrompt),
+      model,
+      messages: this.buildChatMessages(messages, options.systemPrompt, reasoning),
     };
 
     // Reasoning models require `max_completion_tokens`; chat models use `max_tokens`.
-    if (this.reasoningModel) {
+    if (reasoning) {
       body.max_completion_tokens = maxTokens;
     } else {
       body.max_tokens = maxTokens;
+    }
+
+    // Function calling on Luna Chat Completions requires effort=none.
+    if (/^gpt-6-luna(?:-|$)/.test(model)) {
+      body.reasoning_effort = options.tools?.length ? 'none' : level;
+    }
+    // Avoid requiring private reasoning replay with tool history.
+    if (this.id === 'deepseek' && /^deepseek-(flash|v4-pro)$/.test(model)) {
+      body.thinking = { type: options.tools?.length ? 'disabled' : 'enabled' };
+      if (!options.tools?.length) body.reasoning_effort = level === 'medium' ? 'high' : level === 'high' ? 'max' : 'low';
     }
 
     if (stream) {
@@ -212,6 +229,8 @@ export class OpenAIProvider implements BaseProvider {
   ) {
     const decoder = new TextDecoder();
     let buffer = '';
+    let truncated = false;
+    let completed = false;
     let thinkingText = '';
     let responseText = '';
     let inputTokens = 0;
@@ -230,8 +249,14 @@ export class OpenAIProvider implements BaseProvider {
         buffer = lines.pop() || '';
 
         for (const line of lines) {
+          if (line.trim() === 'data: [DONE]') { completed = true; continue; }
           const parsed = parseSSELine(line);
+          if (line.startsWith('data: ') && !parsed) truncated = true;
           if (!parsed) continue;
+          if (parsed.error) throw new Error('Provider reported a stream error');
+          const reason = (parsed.choices as Array<{ finish_reason?: string }>)?.[0]?.finish_reason;
+          if (reason === 'stop' || reason === 'tool_calls') completed = true;
+          if (reason === 'length' || reason === 'content_filter') truncated = true;
 
           const choices = parsed.choices as Array<{
             delta?: {
@@ -267,7 +292,7 @@ export class OpenAIProvider implements BaseProvider {
       reader.releaseLock();
     }
 
-    return { thinkingText, responseText, inputTokens, outputTokens, toolCalls: toolAcc.finalize() };
+    return { truncated: truncated || !completed, thinkingText, responseText, inputTokens, outputTokens, toolCalls: toolAcc.finalize() };
   }
 
   // ── Streaming Message ────────────────────────────────────
@@ -275,7 +300,6 @@ export class OpenAIProvider implements BaseProvider {
     messages: Message[],
     options: StreamOptions,
   ): Promise<UnifiedResponse> {
-    const model = this.defaultModel;
     const startTime = Date.now();
 
     const body = this.buildRequestBody(messages, options, 16384, true);
@@ -350,7 +374,7 @@ export class OpenAIProvider implements BaseProvider {
     // A response with no text, no reasoning, and no tool call is not a usable
     // success; flag it incomplete so the orchestrator falls back.
     const aborted = !!options.signal?.aborted;
-    const empty = responseText.trim().length === 0 && thinkingText.trim().length === 0 && toolCalls.length === 0;
+    const empty = responseText.trim().length === 0 && toolCalls.length === 0;
 
     return {
       thinking: thinkingText,
@@ -363,9 +387,9 @@ export class OpenAIProvider implements BaseProvider {
       },
       metadata: {
         providerId: this.id,
-        modelId: model,
+        modelId: String(body.model),
         fallbackTriggered: false,
-        incomplete: aborted || empty,
+        incomplete: aborted || empty || streamResult.truncated,
       },
     };
   }
@@ -375,7 +399,6 @@ export class OpenAIProvider implements BaseProvider {
     messages: Message[],
     options: SendOptions,
   ): Promise<UnifiedResponse> {
-    const model = this.defaultModel;
     const startTime = Date.now();
 
     const body = this.buildRequestBody(messages, options, 8192, false);
@@ -417,6 +440,7 @@ export class OpenAIProvider implements BaseProvider {
 
     let data: {
       choices?: Array<{
+        finish_reason?: string;
         message?: {
           content?: string;
           reasoning_content?: string;
@@ -460,12 +484,10 @@ export class OpenAIProvider implements BaseProvider {
       },
       metadata: {
         providerId: this.id,
-        modelId: model,
+        modelId: String(body.model),
         fallbackTriggered: false,
-        incomplete:
-          responseText.trim().length === 0 &&
-          thinkingText.trim().length === 0 &&
-          toolCalls.length === 0,
+        incomplete: ['length', 'content_filter'].includes(data.choices?.[0]?.finish_reason ?? '') ||
+          (responseText.trim().length === 0 && toolCalls.length === 0),
       },
     };
   }

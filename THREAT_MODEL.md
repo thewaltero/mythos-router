@@ -26,7 +26,7 @@ was claimed. The human operator and the operator's own machine/shell are
 ## What is in scope (defended)
 
 **1. Hallucinated / mismatched edits — Strict Write Discipline.**
-Every file operation the model claims is verified against the real filesystem
+Structured file actions routed through SWD are verified against the real filesystem
 using pre- and post-operation SHA-256 snapshots. A claim that doesn't match
 reality triggers a Correction Turn; repeated failure yields to the human. The
 budget ledger records *actual* provider token usage, not estimates.
@@ -59,8 +59,7 @@ passes. Concretely the sandbox:
     copy (a copied symlink cannot escape the jail);
   - mirrors Git-tracked and non-ignored files, honors `.gitignore` and
     `.mythosignore`, excludes common secret material, and only *symlinks* a
-    project-local `node_modules` (so checks run without a reinstall, but writes
-    can't reach the real modules tree);
+    project-local dependencies (writes through this link can affect real dependencies);
   - caps the mirror at 20,000 files and each check at a 120s timeout;
   - redacts secrets from captured check output before display or receipts;
   - is always removed in a `finally` block.
@@ -113,3 +112,14 @@ hashes to detect drift without loading complete targets into memory.
 
 Please report suspected vulnerabilities privately per [SECURITY.md](./SECURITY.md)
 rather than opening a public issue.
+
+
+## Release candidate boundaries
+
+Only structured actions routed through the engine are covered. Opening an MCP connection does not intercept other tools. Inline commands from MCP clients are disabled by default. Allowing policy checks requires the operator to set MYTHOS_MCP_ALLOW_POLICY_CHECKS=1 and the client to request runChecks. Review the project before granting this access. Setting MYTHOS_MCP_ALLOW_SHELL=1 allows client-supplied shell commands under the server user's identity.
+
+Temporary copies protect proposed project targets during normal trusted checks. Test code has ambient access to user files, the network, process environment and potentially shared dependencies. Run untrusted code in an independently isolated environment. The check gate verifies that proposed targets still match the staged bytes. Other files and external services can still change between testing and application.
+
+The optional inspection tool sends selected tracked project text to the provider. Review the scope, skills, prompts, prior history and memory. Redaction is best effort. Project policies remain local configuration and must be reviewed independently of agent suggestions.
+
+The save-undo option retains prior UTF-8 content in the user's home directory outside the project. Local copies are plaintext. Keep that directory private and remove obsolete copies according to your retention requirements. Receipts store hashes. Recovery requires matching prior content, available from a Git blob or a retained copy. Undo refuses unavailable prior content and untrusted receipt hashes.

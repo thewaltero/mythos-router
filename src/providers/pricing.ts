@@ -18,12 +18,14 @@ interface ModelPricing {
 }
 
 const PRICING_TABLE: Record<string, ModelPricing> = {
-  // ── Anthropic (current ladder, Aug 2026) ───────────────────
-  // Fable 5 — highest widely available (Mythos-class)
+  // ── Anthropic (standard list rates) ───────────────────
+  // Fable 5 — legacy alias
   'claude-fable-5':       { inputPer1M: 10.00,  outputPer1M: 50.00 },
   'claude-mythos-5':      { inputPer1M: 10.00,  outputPer1M: 50.00 }, // Glasswing-only; same rates
 
   // Opus 5 — near-frontier coding default ($5/$25)
+  'claude-opus-5-5':      { inputPer1M: 4.00, outputPer1M: 20.00 },
+  'claude-sonnet-5-5':    { inputPer1M: 2.00, outputPer1M: 10.00 },
   'claude-opus-5':        { inputPer1M: 5.00,   outputPer1M: 25.00 },
 
   // Prior Opus generation (still valid if pinned via env)
@@ -42,6 +44,7 @@ const PRICING_TABLE: Record<string, ModelPricing> = {
   'claude-haiku-3':       { inputPer1M: 0.25,   outputPer1M: 1.25 },
 
   // ── OpenAI ───────────────────────────────────────────────
+  'gpt-6-luna':           { inputPer1M: 0.10,   outputPer1M: 0.50 },
   'gpt-4o':               { inputPer1M: 2.50,   outputPer1M: 10.00 },
   'gpt-4o-mini':          { inputPer1M: 0.15,   outputPer1M: 0.60 },
   'o1':                   { inputPer1M: 15.00,  outputPer1M: 60.00 },
@@ -49,6 +52,9 @@ const PRICING_TABLE: Record<string, ModelPricing> = {
   'o3-mini':              { inputPer1M: 1.10,   outputPer1M: 4.40 },
 
   // ── DeepSeek ─────────────────────────────────────────────
+  // Peak rates before cache and off-peak discounts.
+  'deepseek-flash':       { inputPer1M: 0.30,   outputPer1M: 1.20 },
+  'deepseek-v4-pro':      { inputPer1M: 1.32,   outputPer1M: 3.96 },
   'deepseek-chat':        { inputPer1M: 0.27,   outputPer1M: 1.10 },
   'deepseek-reasoner':    { inputPer1M: 0.55,   outputPer1M: 2.19 },
 };

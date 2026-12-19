@@ -130,9 +130,9 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
 
 function checkNodeVersion(): DoctorCheck {
   const major = Number.parseInt(process.versions.node.split('.')[0] ?? '0', 10);
-  return major >= 22
-    ? pass('node-version', 'Node.js version', `${process.versions.node} satisfies the Node.js 22+ requirement.`)
-    : fail('node-version', 'Node.js version', `${process.versions.node} is unsupported; Node.js 22+ is required.`);
+  return major > 22 || (major === 22 && Number(process.versions.node.split('.')[1]) >= 13)
+    ? pass('node-version', 'Node.js version', `${process.versions.node} satisfies the Node.js 22.13+ requirement.`)
+    : fail('node-version', 'Node.js version', `${process.versions.node} is unsupported; Node.js 22.13+ is required.`);
 }
 
 function checkWorkspaceAccess(rootDir: string): DoctorCheck {

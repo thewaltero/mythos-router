@@ -21,7 +21,7 @@ import {
 import { toAnthropicTool, extractAnthropicToolCalls } from './tools.js';
 import { normalizeMessages } from './messages.js';
 import { normalizeProviderError } from './errors.js';
-import { MODELS, CAPYBARA_SYSTEM_PROMPT } from '../config.js';
+import { MODELS, SYSTEM_PROMPT } from '../config.js';
 
 // ── SDK delta types (not exported by Anthropic SDK) ──────────
 interface ThinkingDelta {
@@ -129,7 +129,7 @@ export class AnthropicProvider implements BaseProvider {
     const effort = options.effort ?? 'high';
     const model = this.resolveModel(effort);
     const maxTokens = options.maxTokens ?? 16384;
-    const systemPrompt = options.systemPrompt || CAPYBARA_SYSTEM_PROMPT;
+    const systemPrompt = options.systemPrompt || SYSTEM_PROMPT;
     const startTime = Date.now();
 
     let thinkingText = '';
@@ -229,10 +229,8 @@ export class AnthropicProvider implements BaseProvider {
         modelId: model,
         fallbackTriggered: false,
         // No text, no reasoning, and no tool call is an unusable success.
-        incomplete:
-          responseText.trim().length === 0 &&
-          thinkingText.trim().length === 0 &&
-          toolCalls.length === 0,
+        incomplete: finalMessage.stop_reason === 'max_tokens' ||
+          (responseText.trim().length === 0 && toolCalls.length === 0),
       },
     };
   }
@@ -246,7 +244,7 @@ export class AnthropicProvider implements BaseProvider {
     const effort = options.effort ?? 'low';
     const model = this.resolveModel(effort);
     const maxTokens = options.maxTokens ?? 8192;
-    const systemPrompt = options.systemPrompt || CAPYBARA_SYSTEM_PROMPT;
+    const systemPrompt = options.systemPrompt || SYSTEM_PROMPT;
     const startTime = Date.now();
 
     let response;
@@ -292,10 +290,8 @@ export class AnthropicProvider implements BaseProvider {
         providerId: this.id,
         modelId: model,
         fallbackTriggered: false,
-        incomplete:
-          responseText.trim().length === 0 &&
-          thinkingText.trim().length === 0 &&
-          toolCalls.length === 0,
+        incomplete: response.stop_reason === 'max_tokens' ||
+          (responseText.trim().length === 0 && toolCalls.length === 0),
       },
     };
   }

@@ -285,8 +285,9 @@ export function validateTaskContractForActions(actions: FileAction[], contract?:
     }
   }
 
+  const outputs = actions.filter(a => a.operation !== 'READ' && a.operation !== 'DELETE' && a.intent === 'MUTATE');
   for (const pattern of expectedOutputs) {
-    if (!actionPaths.some((filePath) => matchesPolicyPattern(pattern, filePath))) {
+    if (!outputs.some(a => matchesPolicyPattern(pattern, normalizePolicyPath(a.path)))) {
       errors.push(`Task contract expected output pattern was not among the declared action paths: ${pattern}.`);
     }
   }
@@ -449,6 +450,7 @@ function normalizeJsonAction(value: unknown): FileAction {
 
 function normalizeTextActions(text: string): ExternalAgentActionEnvelope {
   const actions = parseActions(text).map(validateParsedTextAction);
+  if (actions.length !== (text.match(/\[FILE_ACTION:/g)?.length ?? 0)) throw new Error('Malformed FILE_ACTION block in batch.');
   assertActionCount(actions);
   return {
     format: 'file-action-text',

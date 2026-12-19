@@ -33,6 +33,9 @@ export function formatReceiptMarkdown(receipt: SWDReceipt): string {
     `| Skills | ${mdText(skills)} |`,
     `| Test | ${mdText(test)} |`,
     '',
+    ...(receipt.checks?.length ? ['#### Pre-apply checks', ...receipt.checks.map(c => '- ' + mdCode(c.name) + (c.passed ? ' passed' : ' failed')), ''] : []),
+    ...(receipt.attempts?.length ? ['#### Model calls', ...receipt.attempts.map(a =>
+      '- ' + mdText(a.phase) + ' · ' + mdCode(a.provider + '/' + a.model) + ' · ' + (a.inputTokens + a.outputTokens) + ' tokens' + (a.fallback ? ' · fallback' : '')), ''] : []),
     '#### Files',
     '',
     '| Status | Operation | Path | Detail | Expected |',
@@ -81,7 +84,9 @@ export function formatReceiptMarkdown(receipt: SWDReceipt): string {
 }
 
 function formatMarkdownStatus(receipt: SWDReceipt): string {
-  const status = receipt.swd.success ? 'verified' : 'failed';
+  const status = receipt.swd.success
+    ? receipt.test && !receipt.test.passed ? 'writes verified, tests failed' : 'verified'
+    : 'failed';
   switch (receipt.swd.rollbackStatus) {
     case 'complete': return `${status} (rollback complete)`;
     case 'partial': return `${status} (rollback partial; recovery required)`;

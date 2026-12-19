@@ -31,7 +31,7 @@ export interface FileAction {
    */
   new?: string;
   /**
-   * Optional SHA-256 of the full file *before* a PATCH. When set, SWD refuses
+   * Optional SHA-256 of the full file before a mutation. When set, SWD refuses
    * the patch unless the on-disk before-state matches — so a stale agent
    * cannot apply a hunk against the wrong base.
    */
@@ -39,6 +39,7 @@ export interface FileAction {
 }
 
 export type VerificationStatus =
+  | 'planned'
   | 'verified' 
   | 'noop'     
   | 'failed'   
@@ -91,6 +92,7 @@ export interface SWDOptions {
    */
   maxSnapshotBytes?: number;
   // Hook System for Extensibility
+  onBeforeWrite?: (action: FileAction, before: FileSnapshot) => void;
   onAction?: (action: FileAction) => void;
   onVerify?: (result: ActionResult) => void;
   onRollback?: (path: string, success: boolean, error?: string) => void;
@@ -203,6 +205,7 @@ export class SWDEngine {
       strict: options.strict ?? true,
       enableRollback: options.enableRollback ?? true,
       maxSnapshotBytes: options.maxSnapshotBytes ?? MAX_ROLLBACK_SNAPSHOT_BYTES,
+      onBeforeWrite: options.onBeforeWrite ?? (() => {}),
       onAction: options.onAction ?? (() => {}),
       onVerify: options.onVerify ?? (() => {}),
       onRollback: options.onRollback ?? (() => {}),
@@ -296,6 +299,9 @@ export class SWDEngine {
         context.getSnapshot(action.path, 'before');
       }
       if (!this.options.dryRun) {
+        for (const action of actions) {
+          if (action.operation !== 'READ') this.options.onBeforeWrite(action, context.getSnapshot(action.path, 'before'));
+        }
         journal = SWDTransactionJournal.create(
           this.pathJail.root,
           actions,
@@ -356,10 +362,22 @@ export class SWDEngine {
         for (const action of actions) {
           // In dry run, we cannot verify filesystem outcomes.
           if (this.options.dryRun) {
+            const snap = context.getSnapshot(action.path, 'before');
+            let issue = '';
+            if (action.operation === 'CREATE' && snap.exists) issue = 'Target already exists';
+            else if (action.operation !== 'CREATE' && !snap.exists) issue = 'Target is missing';
+            else if (action.beforeHash && snap.hash !== action.beforeHash.toLowerCase()) issue = 'beforeHash mismatch';
+            else if (action.operation === 'PATCH') {
+              const patch = applyExactPatch(snap.content?.toString('utf8') ?? '', action.old ?? '', action.new ?? '');
+              if (!patch.ok) issue = patch.reason;
+              else if (action.intent === 'MUTATE' && action.old === action.new) issue = 'Unchanged patch';
+            } else if (action.operation === 'MODIFY' && action.intent === 'MUTATE' &&
+              (action.content === undefined || action.content === snap.content?.toString('utf8'))) issue = 'Unchanged modification';
+            if (issue) overallSuccess = false;
             const res: ActionResult = {
               action,
-              status: 'verified',
-              detail: `Dry-run: planned ${action.operation} ${action.path} (not applied)`
+              status: issue ? 'failed' : 'planned',
+              detail: issue ? issue + ': ' + action.path : `Dry-run: planned ${action.operation} ${action.path} (not applied)`
             };
             results.push(res);
             this.options.onVerify(res);
@@ -374,6 +392,10 @@ export class SWDEngine {
             verification.detail = `Intent mismatch: Expected mutation on ${action.path} but file remained identical.`;
           }
 
+          if (action.intent === 'NOOP' && verification.status === 'verified') {
+            verification.status = 'failed';
+            verification.detail = 'Unexpected mutation for NOOP: ' + action.path;
+          }
           results.push(verification);
           this.options.onVerify(verification);
 
@@ -516,6 +538,9 @@ export class SWDEngine {
       let absPath = this.pathJail.resolve(action.path);
       const before = ctx.getSnapshot(action.path, 'before');
 
+      if (action.operation !== 'PATCH' && action.beforeHash && before.hash !== action.beforeHash.toLowerCase()) {
+        throw new Error('beforeHash mismatch for ' + action.path);
+      }
       switch (action.operation) {
         case 'CREATE': {
           if (existsSync(absPath)) {
@@ -659,6 +684,9 @@ export class SWDEngine {
     });
 
     switch (action.operation) {
+      case 'READ':
+        if (!before.exists || !after.exists) return result('failed', 'Read target missing: ' + action.path);
+        break;
       case 'CREATE':
         if (!after.exists) return result('failed', `File was not created: ${action.path}`);
         if (before.exists) return result('drift', `File already existed before CREATE: ${action.path}`);

@@ -1,50 +1,37 @@
-name: 'Mythos Verify'
-description: 'Read-only SWD verification gate for pull requests — flags risky changes and checks receipt integrity + the append-only receipt chain. No API key required.'
-author: 'thewaltero'
-
+name: Mythos Verify
+description: Review the Git diff and receipt integrity using this action revision.
+author: thewaltero
 branding:
-  icon: 'shield'
-  color: 'purple'
-
+  icon: shield
+  color: purple
 inputs:
   strict:
-    description: 'Fail on warnings as well as high-severity findings.'
-    required: false
+    description: Fail on warnings too.
     default: 'false'
   working-directory:
-    description: 'Directory to run the verification in.'
-    required: false
+    description: Project directory to inspect.
     default: '.'
-  version:
-    description: 'Version of mythos-router to run via npx (e.g. "latest", "1.21.0").'
-    required: false
-    default: 'latest'
   base:
-    description: 'Base ref to diff against. Defaults to the GitHub base ref or HEAD~1.'
-    required: false
+    description: Base ref to compare with HEAD.
     default: ''
   json:
-    description: 'Also print machine-readable JSON output.'
-    required: false
+    description: Print a JSON report.
     default: 'false'
   node-version:
-    description: 'Node.js version to set up.'
-    required: false
-    default: '22'
-
+    description: Node.js version for the verifier.
+    default: '24'
 runs:
-  using: 'composite'
+  using: composite
   steps:
-    - name: Set up Node.js
-      uses: actions/setup-node@v4
+    - uses: actions/setup-node@v6
       with:
         node-version: ${{ inputs.node-version }}
-
-    - name: Run mythos verify --ci
+        package-manager-cache: false
+    - name: Review changes with the selected action revision
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: |
-        npx -y mythos-router@${{ inputs.version }} verify --ci \
-          ${{ inputs.strict == 'true' && '--strict' || '' }} \
-          ${{ inputs.json == 'true' && '--json' || '' }} \
-          ${{ inputs.base != '' && format('--base {0}', inputs.base) || '' }}
+      env:
+        MYTHOS_BASE: ${{ inputs.base }}
+        MYTHOS_STRICT: ${{ inputs.strict }}
+        MYTHOS_JSON: ${{ inputs.json }}
+      run: node "$GITHUB_ACTION_PATH/scripts/action.mjs"

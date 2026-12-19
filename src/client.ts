@@ -13,8 +13,8 @@ import { OpenAIProvider } from './providers/openai.js';
 import { ProviderOrchestrator } from './providers/orchestrator.js';
 import type { Message, UnifiedResponse } from './providers/types.js';
 import {
-  CAPYBARA_SYSTEM_PROMPT,
-  MODELS,
+  SYSTEM_PROMPT,
+  MODELS, DEFAULT_OPENAI_MODEL, DEFAULT_DEEPSEEK_MODEL,
   validateApiKey,
   validateProviderKeys,
   MAX_OUTPUT_TOKENS_STREAM,
@@ -46,6 +46,12 @@ export interface MythosResponse {
 // ── Workspace-scoped Orchestrators ──────────────────────────
 const orchestrators = new Map<string, ProviderOrchestrator>();
 
+function configuredTiers(provider: string) {
+  return Object.fromEntries(['low', 'medium', 'high'].map(level =>
+    [level, process.env['MYTHOS_' + provider + '_MODEL_' + level.toUpperCase()]?.trim()]
+  ).filter(([, value]) => value));
+}
+
 export function getOrchestrator(workspaceInput?: WorkspaceInput): ProviderOrchestrator {
   const workspace = resolveWorkspace(workspaceInput);
   const existing = orchestrators.get(workspace.rootDir);
@@ -60,23 +66,26 @@ export function getOrchestrator(workspaceInput?: WorkspaceInput): ProviderOrches
   if (providers.openai) {
     orchestrator.registerProvider(new OpenAIProvider({
       id: 'openai',
+      tiers: configuredTiers('OPENAI'),
       apiKey: providers.openai,
       baseUrl: process.env.MYTHOS_OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1',
-      defaultModel: process.env.MYTHOS_OPENAI_MODEL?.trim() || 'gpt-4o',
+      defaultModel: process.env.MYTHOS_OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL,
     }), { priority: providers.anthropic ? 1 : 0 });
   }
   if (providers.deepseek) {
     orchestrator.registerProvider(new OpenAIProvider({
       id: 'deepseek',
+      tiers: configuredTiers('DEEPSEEK'),
       apiKey: providers.deepseek,
       baseUrl: process.env.MYTHOS_DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com/v1',
-      defaultModel: process.env.MYTHOS_DEEPSEEK_MODEL?.trim() || 'deepseek-chat',
+      defaultModel: process.env.MYTHOS_DEEPSEEK_MODEL?.trim() || DEFAULT_DEEPSEEK_MODEL,
       supportsThinking: true,
     }), { priority: providers.anthropic || providers.openai ? 2 : 0 });
   }
   if (providers.surplus) {
     orchestrator.registerProvider(new OpenAIProvider({
       id: 'surplus',
+      tiers: configuredTiers('SURPLUS'),
       apiKey: providers.surplus,
       baseUrl: process.env.MYTHOS_SURPLUS_BASE_URL?.trim() || 'https://www.surplusintelligence.ai/api/inference/v1',
       defaultModel: process.env.MYTHOS_SURPLUS_MODEL?.trim() || 'claude-opus-4.8',
@@ -128,7 +137,7 @@ export async function streamMessage(
   const orchestrator = getOrchestrator();
 
   const unified = await orchestrator.streamMessage(messages, {
-    systemPrompt: CAPYBARA_SYSTEM_PROMPT,
+    systemPrompt: SYSTEM_PROMPT,
     maxTokens: maxTokensOverride ?? MAX_OUTPUT_TOKENS_STREAM,
     effort,
     onThinkingDelta,
@@ -147,7 +156,7 @@ export async function sendMessage(
   const orchestrator = getOrchestrator();
 
   const unified = await orchestrator.sendMessage(messages, {
-    systemPrompt: systemOverride ?? CAPYBARA_SYSTEM_PROMPT,
+    systemPrompt: systemOverride ?? SYSTEM_PROMPT,
     maxTokens: maxTokensOverride ?? MAX_OUTPUT_TOKENS_SEND,
     effort,
   });

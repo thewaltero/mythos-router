@@ -31,7 +31,9 @@ import {
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import { runTestCommand } from './utils.js';
-import { SWDEngine, type FileAction } from './swd.js';
+import { digestJailedRegularFile } from './safe-file-io.js';
+import { PathJail } from './path-jail.js';
+import { SWDEngine, type FileAction, type SWDRunResult } from './swd.js';
 import { mirrorWorkspaceForSandbox } from './sandbox-files.js';
 
 const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
@@ -86,7 +88,7 @@ function linkNodeModules(root: string, sandbox: string): void {
 }
 
 /** Apply approved actions inside the sandbox through the authoritative SWD engine. */
-async function applyActionsInSandbox(sandbox: string, actions: FileAction[]): Promise<void> {
+async function applyActionsInSandbox(sandbox: string, actions: FileAction[]): Promise<SWDRunResult> {
   const engine = new SWDEngine({
     rootDir: sandbox,
     enableRollback: true,
@@ -97,6 +99,7 @@ async function applyActionsInSandbox(sandbox: string, actions: FileAction[]): Pr
     const detail = result.errors.length > 0 ? result.errors.join('; ') : 'unknown SWD failure';
     throw new Error(`Sandbox jail/apply failed: ${detail}`);
   }
+  return result;
 }
 
 /**
@@ -120,11 +123,24 @@ export async function runActionsInSandbox(
     const mirror = mirrorWorkspaceForSandbox(root, sandbox, actions);
     const filesCopied = mirror.filesCopied;
     linkNodeModules(root, sandbox);
-    await applyActionsInSandbox(sandbox, actions);
+    const staged = await applyActionsInSandbox(sandbox, actions);
+    const jail = new PathJail(sandbox);
 
     const results: SandboxCheckResult[] = [];
     for (const check of checks) {
       const outcome = await runTestCommand(check.command, timeout, sandbox);
+      // A formatter or other command may change the proposed bytes before the check exits.
+      if (outcome.passed) {
+        for (const entry of staged.results) {
+          const actual = digestJailedRegularFile(jail, entry.action.path);
+          if (!entry.after || actual.exists !== entry.after.exists || (actual.exists && actual.sha256 !== entry.after.hash)) {
+            return { ok:false, ranChecks:true, filesCopied, checks:[...results, {
+              name:check.name, command:check.command, passed:false,
+              outputTail:'Check changed the proposed output: ' + entry.action.path,
+            }] };
+          }
+        }
+      }
       results.push({
         name: check.name,
         command: check.command,

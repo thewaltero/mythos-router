@@ -3,7 +3,7 @@ import {
   listReceipts,
   readReceipt,
   verifyReceipt,
-  verifyReceiptChain,
+  verifyReceiptChain, verifyReceiptState,
   type ReceiptSummary,
   type SWDReceipt,
 } from '../receipts.js';
@@ -50,12 +50,26 @@ export async function receiptsCommand(
     return;
   }
 
-  if (normalizedAction === 'verify') {
-    if (target) {
-      printReceiptVerification(target, wantsJson(options), workspace.rootDir);
-    } else {
-      verifyAllReceipts(wantsJson(options), workspace.rootDir);
+  if (normalizedAction === 'history') {
+    verifyAllReceipts(wantsJson(options), workspace.rootDir);
+    return;
+  }
+  if (normalizedAction === 'current' || normalizedAction === 'chain' || (normalizedAction === 'verify' && !target)) {
+    const report = verifyReceiptState(workspace.rootDir, normalizedAction === 'chain');
+    if (!report.ok) process.exitCode = 1;
+    if (wantsJson(options)) console.log(JSON.stringify(report, null, 2));
+    else {
+      console.log(heading('Receipt ' + (normalizedAction === 'chain' ? 'history integrity' : 'current state')));
+      console.log(report.count + ' receipts, ' + report.files.length + ' current paths');
+      for (const file of report.files) console.log(file.status + '  ' + file.path);
+      for (const message of report.errors) error(message);
+      if (report.ok) success('Verification passed.');
+      else error('Verification failed.');
     }
+    return;
+  }
+  if (normalizedAction === 'verify' && target) {
+    printReceiptVerification(target, wantsJson(options), workspace.rootDir);
     return;
   }
 
@@ -64,6 +78,7 @@ export async function receiptsCommand(
     return;
   }
 
+  process.exitCode = 1;
   warn(`Unknown receipts action: ${normalizedAction}`);
   info('Usage: mythos receipts | mythos receipts show latest [--markdown|--format markdown] | mythos receipts verify latest | mythos receipts undo latest [--yes]');
 }
@@ -100,6 +115,7 @@ function printReceiptList(limit: number, asJson: boolean | undefined, rootDir: s
 function printReceipt(target: string, options: ReceiptsOptions, rootDir: string): void {
   const receipt = readReceipt(target, rootDir);
   if (!receipt) {
+    process.exitCode = 1;
     error(`Receipt not found: ${target}`);
     return;
   }
@@ -133,8 +149,8 @@ function printReceipt(target: string, options: ReceiptsOptions, rootDir: string)
 function printReceiptVerification(target: string, asJson: boolean | undefined, rootDir: string): boolean {
   const receipt = readReceipt(target, rootDir);
   if (!receipt) {
-    error(`Receipt not found: ${target}`);
     process.exitCode = 1;
+    error(`Receipt not found: ${target}`);
     return false;
   }
 
@@ -237,8 +253,8 @@ function verifyAllReceipts(asJson: boolean | undefined, rootDir: string): void {
 async function runReceiptUndo(target: string, options: ReceiptsOptions, rootDir: string): Promise<void> {
   const receipt = readReceipt(target, rootDir);
   if (!receipt) {
-    error(`Receipt not found: ${target}`);
     process.exitCode = 1;
+    error(`Receipt not found: ${target}`);
     return;
   }
 
@@ -246,12 +262,12 @@ async function runReceiptUndo(target: string, options: ReceiptsOptions, rootDir:
   const force = options.force === true;
   const plan = planUndo(receipt, { force, workspace: rootDir });
 
-  if (!plan.integrityOk && !force) {
+  if (!plan.integrityOk) {
     if (wantsJson(options)) {
       console.log(JSON.stringify({ receiptId: plan.receiptId, integrityOk: false, applied: false }, null, 2));
     } else {
       error(`Receipt integrity hash does not match for ${plan.receiptId}. The receipt may have been edited.`);
-      info('Refusing to undo a tampered receipt. Re-run with --force to override.');
+      info('Refusing to undo a tampered receipt.');
     }
     process.exitCode = 1;
     return;
@@ -264,23 +280,25 @@ async function runReceiptUndo(target: string, options: ReceiptsOptions, rootDir:
   const execution = await executeUndo(plan, { apply, workspace: rootDir });
 
   if (wantsJson(options)) {
-    console.log(JSON.stringify({ ...plan, execution }, null, 2));
-    process.exitCode = execution.applied && !execution.ok ? 1 : 0;
+    console.log(JSON.stringify({ ...plan, execution, ok: execution.ok,
+      restored: execution.applied && execution.ok ? plan.reversible.length : 0,
+      skipped: plan.items.length - plan.reversible.length, blocked: execution.blocked.length }, null, 2));
+    process.exitCode = !execution.ok ? 1 : 0;
     return;
   }
 
   printUndoPlan(plan, execution, apply);
-  process.exitCode = execution.applied && !execution.ok ? 1 : 0;
+  process.exitCode = !execution.ok ? 1 : 0;
 }
 
 function printUndoPlan(plan: UndoPlan, execution: UndoExecution, applied: boolean): void {
   console.log(heading(`Undo Receipt ${plan.receiptId}`));
-  if (!plan.integrityOk) {
-    warn('Receipt integrity hash does not match (proceeding under --force).');
-  }
+
 
   for (const item of plan.items) {
-    if (item.classification === 'reverse-delete') {
+    if (item.classification === 'restore-content') {
+      console.log('  RESTORE ' + item.path);
+    } else if (item.classification === 'reverse-delete') {
       console.log(`  ${theme.success}REVERSE${c.reset} ${c.cyan}delete${c.reset} ${item.path}`);
       console.log(`     ${c.dim}${item.reason}${c.reset}`);
     } else {
@@ -299,6 +317,11 @@ function printUndoPlan(plan: UndoPlan, execution: UndoExecution, applied: boolea
 
   console.log(hr());
 
+  if (!execution.ok && !execution.applied) {
+    for (const message of execution.errors) error(message);
+    error('No files were restored.');
+    return;
+  }
   if (plan.reversible.length === 0) {
     info('Nothing in this receipt can be auto-reversed.');
     return;
@@ -334,7 +357,7 @@ function printReceiptHeader(receipt: SWDReceipt): void {
     : 'unknown';
 
   console.log(`  ${c.dim}Time:${c.reset}     ${formatDate(receipt.timestamp)}`);
-  console.log(`  ${c.dim}Status:${c.reset}   ${receipt.swd.success ? theme.success + 'verified' : theme.warning + 'issues'}${c.reset}${formatReceiptRollbackSuffix(receipt)}`);
+  console.log(`  ${c.dim}Status:${c.reset}   ${receipt.test && !receipt.test.passed ? theme.warning + 'test failed' : receipt.swd.success ? theme.success + 'verified' : theme.warning + 'issues'}${c.reset}${formatReceiptRollbackSuffix(receipt)}`);
   console.log(`  ${c.dim}Summary:${c.reset}  ${receipt.summary}`);
   console.log(`  ${c.dim}Provider:${c.reset} ${provider}`);
   console.log(`  ${c.dim}Usage:${c.reset}    ${tokens} | ${cost}`);
@@ -346,6 +369,8 @@ function printReceiptHeader(receipt: SWDReceipt): void {
   if (receipt.swd.recoveryRequired) {
     console.log(`  ${c.dim}Recovery:${c.reset} ${theme.warning}manual recovery required${c.reset}`);
   }
+  for (const check of receipt.checks ?? []) console.log('  Check:    ' + check.name + (check.passed ? ' passed' : ' failed'));
+  for (const call of receipt.attempts ?? []) console.log('  Call:     ' + call.phase + ' · ' + call.provider + '/' + call.model + ' · ' + (call.inputTokens + call.outputTokens) + ' tokens');
   if (receipt.test) {
     console.log(`  ${c.dim}Test:${c.reset}     ${receipt.test.command} -> ${receipt.test.status}`);
   }

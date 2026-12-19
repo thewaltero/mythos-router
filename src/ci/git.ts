@@ -123,7 +123,11 @@ function changedFilesForWorkingTree(cwd: string): ChangedFile[] {
 export function getDiffInfo(cwd: string, base?: string): DiffInfo {
   assertGitRepository(cwd);
 
+  if (base && (base.startsWith('-') || /[\s\x00]/.test(base))) throw new Error('Invalid comparison base.');
   const baseRef = resolveBaseRef(cwd, base);
+  if (!baseRef && (base || process.env.GITHUB_BASE_REF?.trim())) {
+    throw new Error('Base ref is unavailable. Fetch the comparison branch and full history.');
+  }
   if (baseRef) {
     const range = `${baseRef}...HEAD`;
     return {

@@ -103,7 +103,7 @@ function walkFallback(root: string, rules: IgnoreRule[]): Set<string> {
   return files;
 }
 
-function readIgnoreRules(filePath: string): IgnoreRule[] {
+export function readIgnoreRules(filePath: string): IgnoreRule[] {
   if (!existsSync(filePath)) return [];
   return readFileSync(filePath, 'utf8')
     .split(/\r?\n/)
@@ -116,7 +116,7 @@ function readIgnoreRules(filePath: string): IgnoreRule[] {
     .filter(rule => rule.pattern.length > 0);
 }
 
-function isIgnored(path: string, rules: IgnoreRule[]): boolean {
+export function isIgnored(path: string, rules: IgnoreRule[]): boolean {
   let ignored = false;
   for (const rule of rules) {
     if (matchesIgnorePattern(path, rule.pattern)) ignored = !rule.negated;
@@ -182,7 +182,7 @@ function segmentMatches(value: string, pattern: string): boolean {
   return previous[value.length]!;
 }
 
-function isSensitivePath(path: string): boolean {
+export function isSensitivePath(path: string): boolean {
   const lower = path.toLowerCase();
   const name = lower.split('/').at(-1) ?? lower;
   if (name === '.env' || (name.startsWith('.env.') && name !== '.env.example')) return true;

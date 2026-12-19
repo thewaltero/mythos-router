@@ -1,8 +1,11 @@
+import { saveUndoContent } from '../undo-content.js';
+import { digestJailedRegularFile } from '../safe-file-io.js';
+import { PathJail } from '../path-jail.js';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { SWDEngine, type FileAction, type SWDOptions, type SWDRunResult } from '../swd.js';
 import { reviewActions, type ActionRiskVerdict } from '../security-policy.js';
-import { createSWDReceipt, saveSWDReceipt, redactReceiptSecrets, type ReceiptProvider } from '../receipts.js';
+import { assertReceiptStoreReady, createSWDReceipt, saveSWDReceipt, redactReceiptSecrets, type ReceiptProvider } from '../receipts.js';
 import { isGitRepo, getCurrentBranch, getLatestHash } from '../git.js';
 import { runActionsInSandbox, type SandboxCheck } from '../sandbox.js';
 import { loadProjectPolicy, getDeclaredChecks } from '../project-policy.js';
@@ -57,6 +60,7 @@ export type TaskContractSummary = TaskContractValidation;
 export interface SWDApplyResult {
   ok: boolean;
   mode: 'apply' | 'dry-run';
+  outcome?: 'planned' | 'rejected' | 'changed' | 'checked' | 'unchanged' | 'rolled-back' | 'recovery-required';
   actionCount: number;
   approvedCount: number;
   rejected: RejectedAction[];
@@ -78,7 +82,10 @@ export interface SWDApplyResult {
   runLogError?: string;
 }
 
-interface SWDCommandOptions {
+export interface SWDCommandOptions {
+  requireEdit?: boolean;
+  requireCheck?: boolean;
+  saveUndo?: boolean;
   stdin?: boolean;
   file?: string;
   json?: boolean;
@@ -96,7 +103,10 @@ interface SWDCommandOptions {
   runLog?: boolean;
 }
 
-interface ApplyExternalAgentOptions {
+export interface ApplyExternalAgentOptions {
+  requireEdit?: boolean;
+  requireCheck?: boolean;
+  saveUndo?: boolean;
   rawInput: string;
   dryRun?: boolean;
   strict?: boolean;
@@ -171,6 +181,15 @@ function providerForAgent(agentId: string, modelId: string): ReceiptProvider {
   };
 }
 
+export function bindCheckedInputs(actions: FileAction[], root: string): void {
+  const jail = new PathJail(root);
+  for (const action of actions) {
+    if (action.operation === 'CREATE' || action.operation === 'READ') continue;
+    const before = digestJailedRegularFile(jail, action.path);
+    if (before.exists) action.beforeHash ??= before.sha256;
+  }
+}
+
 export async function applyExternalAgentActions(options: ApplyExternalAgentOptions): Promise<SWDApplyResult> {
   const workspace = resolveWorkspace(options.workspace);
   const input = parseExternalAgentInput(options.rawInput);
@@ -178,7 +197,7 @@ export async function applyExternalAgentActions(options: ApplyExternalAgentOptio
   const agentId = options.agentId ?? input.agent?.id ?? 'bring-your-own-agent';
   const modelId = options.modelId ?? input.agent?.model ?? 'external';
   const dryRun = options.dryRun ?? false;
-  const saveReceipt = options.saveReceipt ?? !dryRun;
+  const saveReceipt = !dryRun && options.saveReceipt !== false;
   const saveRun = options.saveRun ?? !dryRun;
   const request = options.request ?? input.request ?? `external-agent:${agentId}:${sha256(options.rawInput).slice(0, 12)}`;
   const summary = options.summary ?? input.summary ?? summarizeFileActions(actions);
@@ -193,6 +212,10 @@ export async function applyExternalAgentActions(options: ApplyExternalAgentOptio
 
   const finalize = (output: SWDApplyResult): SWDApplyResult => {
     if (contractSummary) output.contract = contractSummary;
+    output.outcome = output.result.recoveryRequired ? 'recovery-required'
+      : output.result.rolledBack ? 'rolled-back' : !output.ok ? 'rejected'
+      : dryRun ? 'planned' : !output.result.results.some(r => r.status === 'verified') ? 'unchanged'
+      : output.sandbox?.ok ? 'checked' : 'changed';
     if (saveRun && !dryRun) {
       try {
         output.run = saveRunRecord(output, { request, summary }, workspace.rootDir);
@@ -273,6 +296,14 @@ export async function applyExternalAgentActions(options: ApplyExternalAgentOptio
   // touched (fail-closed). Checks never run during a dry-run, since dry-run
   // must remain a pure, side-effect-free preview.
   const checks = options.checks ?? [];
+  if (checks.some(c => !c.command.trim())) throw new Error('Empty check command.');
+  if (options.requireCheck && !checks.length) throw new Error('A trusted check is required.');
+  if (options.requireEdit && !approved.some(a => a.intent === 'MUTATE' && a.operation !== 'READ')) {
+    throw new Error('At least one mutation is required.');
+  }
+  if (options.saveUndo && !dryRun && !saveReceipt) throw new Error('--save-undo requires a receipt.');
+  if (saveReceipt) assertReceiptStoreReady(workspace.rootDir);
+  if (!dryRun && checks.length) bindCheckedInputs(approved, workspace.rootDir);
   let sandboxSummary: SandboxSummary | undefined;
   if (!dryRun && checks.length > 0 && approved.length > 0) {
     const sandboxResult = await runActionsInSandbox(approved, {
@@ -320,6 +351,7 @@ export async function applyExternalAgentActions(options: ApplyExternalAgentOptio
   }
 
   const engineOptions: SWDOptions = {
+    onBeforeWrite: options.saveUndo ? saveUndoContent(workspace) : undefined,
     dryRun,
     strict: options.strict ?? true,
     enableRollback: options.enableRollback ?? true,
@@ -353,6 +385,7 @@ export async function applyExternalAgentActions(options: ApplyExternalAgentOptio
       summary: options.summary ?? input.summary ?? summarizeFileActions(approved),
       result,
       provider: providerForAgent(agentId, modelId),
+      checks: sandboxSummary?.checks.map(c => ({ name: redactReceiptSecrets(c.name), passed: c.passed })),
       git: getReceiptGitContext(workspace.rootDir),
     }, workspace.rootDir);
     output.receipt = {
@@ -425,7 +458,7 @@ function printHumanResult(output: SWDApplyResult): void {
   }
 
   for (const result of output.result.results) {
-    const ok = result.status === 'verified' || result.status === 'noop';
+    const ok = result.status === 'verified' || result.status === 'noop' || result.status === 'planned';
     const prefix = ok ? `${c.green}✔${c.reset}` : `${c.red}✗${c.reset}`;
     console.log(`${prefix} ${result.detail}`);
   }
@@ -441,7 +474,7 @@ function printHumanResult(output: SWDApplyResult): void {
   }
 
   if (output.ok) {
-    logSuccess(`SWD ${output.mode === 'dry-run' ? 'dry-run' : 'apply'} verified (${output.approvedCount}/${output.actionCount} actions).`);
+    logSuccess(`SWD ${output.outcome} (${output.approvedCount}/${output.actionCount} actions).`);
   } else {
     logError(`SWD ${output.mode === 'dry-run' ? 'dry-run' : 'apply'} failed.`);
     for (const err of output.result.errors) logError(err);
@@ -487,6 +520,7 @@ export function resolveSandboxChecks(
     if (policy.errors.length > 0) {
       throw new Error(`Cannot run declared checks: ${policy.errors.join('; ')}`);
     }
+    if (!getDeclaredChecks(policy).length) throw new Error('No checks declared in .mythos/policy.json.');
     for (const declared of getDeclaredChecks(policy)) {
       checks.push({ name: declared.name, command: declared.command });
     }
@@ -520,11 +554,12 @@ export async function swdCommand(action = 'apply', options: SWDCommandOptions): 
     }
 
     const checks = resolveSandboxChecks(options, workspace);
-    if (checks.length > 0 && options.dryRun) {
+    if (checks.length > 0 && options.dryRun && !options.json) {
       logWarn('Checks are skipped in --dry-run (no commands are executed during a preview).');
     }
     const result = await applyExternalAgentActions({
       rawInput,
+      requireEdit: options.requireEdit, requireCheck: options.requireCheck || !!options.check, saveUndo: options.saveUndo,
       dryRun: options.dryRun ?? false,
       strict: options.strict ?? true,
       enableRollback: options.rollback ?? true,

@@ -166,7 +166,7 @@ export function initMemory(dryRun = false, workspaceInput?: WorkspaceInput): voi
     }
     const header =
       `# 🧠 MEMORY.md — mythos-router Agentic Memory\n\n` +
-      `> Auto-managed by the Capybara tier. Each model turn is logged.\n` +
+      `> Auto-managed by Mythos Router. Each model turn is logged.\n` +
       `> When entries exceed ${MEMORY_MAX_LINES} entries, a "Dream" compresses older context.\n\n` +
       `---\n\n` +
       `| Timestamp | Action | Verified Result |\n` +
@@ -453,7 +453,7 @@ export function writeCompressedMemory(
 
   let content =
     `# 🧠 MEMORY.md — mythos-router Agentic Memory\n\n` +
-    `> Auto-managed by the Capybara tier.\n\n` +
+    `> Auto-managed by Mythos Router.\n\n` +
     `---\n\n` +
     `## 💤 Dream Summary (Compressed ${ts})\n\n` +
     `${summary}\n\n` +

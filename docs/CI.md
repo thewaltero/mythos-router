@@ -1,132 +1,53 @@
-# Mythos CI Verification
+# CI and release verification
 
-`mythos verify --ci` brings Mythos verification into GitHub CI without calling a model.
+## In this repository
 
-It is read-only. It does not require an Anthropic key, does not use provider fallback, does not modify files, does not execute SWD actions, and does not write to `MEMORY.md`.
+Use Node.js 22.13+ and Git. The source workflow builds with pinned dependencies on Linux, Windows and macOS. A local release check runs the same categories of tests.
 
-Use it to review PR diffs for high-impact repository changes before merge.
+```sh
+npm ci --ignore-scripts
+npm run test:release
+```
 
-## What it checks
+The release script builds TypeScript, runs the test suite with coverage thresholds, exercises a real CLI in a disposable Git project and tests a fresh install of the locally packed tarball. The installation checks the version, SDK exports, schemas, command flags, and model-free examples. No step publishes a package or contacts a model.
 
-`verify --ci` reviews the current PR/diff for execution-surface and verification risks:
+The acceptance suite covers valid and invalid edits, test results, rollback, undo, Git recovery, opt-in content storage, and history versus file drift. It uses deterministic inputs. Pass rates on these fixtures do not measure model quality or cost savings.
 
-- `package.json` script changes and npm lifecycle hooks
-- GitHub Actions workflow changes
-- shell, deploy, Docker, and package-manager surfaces
-- `.env`, `.npmrc`, private-key-like files, and high-confidence secrets
-- changed Mythos receipts under `.mythos/receipts/`
+## In another repository
 
-If no Mythos receipt is present, the command still runs in generic PR-review mode.
-
-If a Mythos receipt is changed in the PR, CI also checks receipt integrity and whether changed files are covered by the receipt.
-
-## GitHub Actions setup
-
-For normal users installing Mythos from npm, use `npx mythos-router`:
+Reference a reviewed, immutable commit of the action. Replace the placeholder with the full commit SHA **of a version containing this update**. A fork needs its own owner and repository in the reference.
 
 ```yaml
-name: Mythos Verify
-
-on:
-  pull_request:
-  push:
-  workflow_dispatch:
-
+name: Review proposed changes
+on: [pull_request]
 permissions:
   contents: read
-
 jobs:
-  mythos-verify:
+  review:
     runs-on: ubuntu-latest
-
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: thewaltero/mythos-router@REPLACE_WITH_REVIEWED_COMMIT_SHA
         with:
-          node-version: 22
-
-      - name: Run Mythos CI verification
-        run: npx mythos-router verify --ci
+          node-version: '24'
+          json: 'true'
 ```
 
-The explicit permissions block keeps the GitHub token read-only:
+The composite action builds the selected source revision in a temporary directory using its own lockfile with install scripts disabled. The target project's dependencies are not installed. The previous `version` input has been removed. Choose the revision through `uses`. CI requires Git history, npm registry access and an environment that can run Node.
 
-```yaml
-permissions:
-  contents: read
-```
+`mythos verify --ci` checks changed paths, command surfaces, sensitive changes and any receipts in the diff. It does not run the project's test suite or enforce that every change came from Mythos. Add project-specific checks separately. The default exit status fails for high severity. Use `strict: 'true'` to fail on warnings. Set `base` to a valid Git ref to override comparison. Unavailable requested bases fail explicitly. Without an explicit or pull-request base, the CLI tries HEAD~1 and then a working tree comparison.
 
-This is enough for Mythos CI Verification because the command only reads the repository diff and local files.
+## Distributing a candidate
 
+1. Confirm the lockfile, manifest, changelog and CLI agree on the version.
+2. Run `npm run test:release`, then `npm pack --dry-run --ignore-scripts`. Check the packed file list for unintended data.
+3. Produce the candidate with `npm pack --ignore-scripts`. Install the resulting tarball into an empty directory and try `mythos demo --json`.
+4. Only an authorized package maintainer should publish. A GitHub commit does not update the npm registry. A fork should use a package name it controls and update self-imports, links and scope accordingly.
+5. After release, compare `npm view mythos-router dist-tags --json` with the intended tag. Verify the exact published package in a clean environment before updating quick-start instructions.
 
-## Exit behavior
+## Measuring practical value
 
-Default mode is intentionally review-friendly:
-
-- `INFO` and `WARN` findings pass CI.
-- `HIGH` findings fail CI.
-- Runtime errors, such as running outside a git repository, exit with code `2`.
-
-This means normal high-impact changes, such as editing a workflow file or adding a harmless package script, are reported for review but do not block CI by default.
-
-Use strict mode if you want warnings to fail CI:
-
-```bash
-npx mythos-router verify --ci --strict
-```
-
-Use JSON output for downstream tooling:
-
-```bash
-npx mythos-router verify --ci --json
-```
-
-Compare against a specific base ref:
-
-```bash
-npx mythos-router verify --ci --base origin/main
-```
-
-## Example: warning that passes CI
-
-```text
-WARN package-json-scripts-changed package.json
-  package.json scripts changed
-  Evidence:
-    - scripts.test changed
-  Why: Package scripts can execute commands during test, build, install, publish, or CI workflows.
-  Recommendation: Review script changes before merge and make sure they match the PR intent.
-```
-
-Warnings are review signals. They do not fail CI unless `--strict` is enabled.
-
-## Example: high finding that fails CI
-
-```text
-HIGH npm-lifecycle-script-added package.json
-  Npm install lifecycle script added
-  Evidence:
-    - scripts.postinstall added
-  Why: Npm install lifecycle scripts can execute during dependency installation and are a common supply-chain review point.
-  Recommendation: Avoid install lifecycle scripts unless absolutely necessary. If required, keep them minimal and review every command.
-```
-
-High findings fail CI by default.
-
-## How this relates to Mythos Router
-
-SWD verifies AI-assisted file changes locally.
-
-`mythos verify --ci` brings that verification mindset into GitHub CI:
-
-- changed files are reviewed before merge
-- execution-surface changes are highlighted
-- sensitive paths and high-confidence secrets are checked
-- Mythos receipts are verified when present
-
-Without receipts, it works as a generic PR-review check.
-
-With receipts, it becomes Mythos-native CI verification for AI-assisted changes.
+Compare the same agent on identical base commits, with and without the verification step. Use a held-out test set that the agent cannot change. Include edits that should be refused and tasks that require no writes. Record the count of accepted correct solutions, falsely accepted changes, review minutes, wall time and actual model charges per accepted solution. Report provider, model, date, limits and number of trials. Count a failed check separately from an API failure.

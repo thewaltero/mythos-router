@@ -78,8 +78,11 @@ export async function readStdin(): Promise<string> {
  * when a `--test-cmd` healing loop is in play.
  */
 export function normalizeRunOptions(options: RunOptions): ChatOptions {
+  if (options.maxTestRetries !== undefined && (!/^[1-9]\d*$/.test(options.maxTestRetries) || !Number.isSafeInteger(Number(options.maxTestRetries)))) {
+    throw new Error('Expected a positive --max-test-retries.');
+  }
   const maxTestRetries = parsePositiveInt(options.maxTestRetries, 3);
-  const defaultMaxTurns = 1 + MAX_CORRECTION_RETRIES + (options.testCmd ? maxTestRetries : 0);
+  const defaultMaxTurns = 1 + MAX_CORRECTION_RETRIES + (options.inspect ? 4 : 0) + (options.testCmd ? maxTestRetries : 0);
 
   return {
     ...options,

@@ -1,7 +1,7 @@
 {
   "name": "mythos-router",
-  "version": "1.23.0",
-  "description": "Capybara-tier CLI router — Claude Opus 5 / Fable 5 with Adaptive Thinking, Strict Write Discipline, and Self-Healing Memory",
+  "version": "1.24.0-rc.1",
+  "description": "Verify AI-generated file changes against project policies and tests. Apply checked edits with rollback and local audit receipts via CLI, SDK or MCP.",
   "type": "module",
   "bin": {
     "mythos": "dist/cli.js",
@@ -15,7 +15,8 @@
     "./schema": "./schemas/external-agent-actions.schema.json",
     "./schemas/external-agent-actions.schema.json": "./schemas/external-agent-actions.schema.json",
     "./policy-schema": "./schemas/project-policy.schema.json",
-    "./schemas/project-policy.schema.json": "./schemas/project-policy.schema.json"
+    "./schemas/project-policy.schema.json": "./schemas/project-policy.schema.json",
+    "./core": "./dist/core.js"
   },
   "files": [
     "dist",
@@ -25,15 +26,19 @@
     "README.md",
     "CHANGELOG.md",
     "SECURITY.md",
-    "AGENTS.md"
+    "AGENTS.md",
+    "docs",
+    "scripts/acceptance.mjs",
+    "THREAT_MODEL.md",
+    "CONTRIBUTING.md"
   ],
   "scripts": {
     "dev": "tsx src/cli.ts",
     "build": "tsc",
     "prepare": "npm run build",
-    "test": "node --import tsx --test \"test/**/*.test.ts\"",
-    "test:coverage": "node --import tsx --test --test-concurrency=4 --experimental-test-coverage \"--test-coverage-include=src/**/*.ts\" --test-coverage-lines=35 --test-coverage-functions=40 --test-coverage-branches=50 \"test/**/*.test.ts\"",
-    "prepublishOnly": "npm run build",
+    "test": "node --import tsx --test --test-concurrency=4 \"test/**/*.test.ts\"",
+    "test:coverage": "node --import tsx --test --test-concurrency=4 --experimental-test-coverage \"--test-coverage-include=src/**/*.ts\" --test-coverage-lines=75 --test-coverage-functions=70 --test-coverage-branches=65 \"test/**/*.test.ts\"",
+    "prepublishOnly": "npm run test:release",
     "start": "node dist/cli.js",
     "chat": "tsx src/cli.ts chat",
     "verify": "tsx src/cli.ts verify",
@@ -44,32 +49,26 @@
     "policy": "tsx src/cli.ts policy",
     "init": "tsx src/cli.ts init",
     "rebuild": "tsx -e \"import { rebuildIndex } from './src/memory.js'; rebuildIndex();\"",
-    "test:package": "node scripts/package-smoke.mjs"
+    "test:package": "node scripts/package-smoke.mjs",
+    "test:acceptance": "node scripts/acceptance.mjs",
+    "test:release": "npm run build && npm run test:coverage && npm run test:acceptance && npm run test:package"
   },
   "keywords": [
-    "claude",
-    "opus",
-    "anthropic",
-    "capybara",
-    "mythos",
-    "adaptive-thinking",
-    "ai-agent",
-    "cli",
-    "agent",
-    "llm",
-    "developer-tools",
-    "coding-assistant",
-    "filesystem-verification",
-    "strict-write-discipline",
-    "swd",
-    "external-agent",
+    "coding-agents",
     "agent-verification",
-    "agent-security",
+    "code-review",
+    "cli",
     "mcp",
     "model-context-protocol",
-    "byok",
-    "fable-5",
-    "claude-fable"
+    "developer-tools",
+    "typescript",
+    "rollback",
+    "audit-log",
+    "ci",
+    "llm",
+    "anthropic",
+    "openai",
+    "deepseek"
   ],
   "author": "thewaltero",
   "license": "MIT",
@@ -77,20 +76,21 @@
     "type": "git",
     "url": "git+https://github.com/thewaltero/mythos-router.git"
   },
-  "homepage": "https://x.com/thewaltero",
+  "homepage": "https://github.com/thewaltero/mythos-router#readme",
   "bugs": {
     "url": "https://github.com/thewaltero/mythos-router/issues"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.133.0",
-    "commander": "^14.0.3"
+    "@anthropic-ai/sdk": "1.22.0",
+    "commander": "15.1.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "tsx": "^4.23.15",
-    "typescript": "^6.0.3"
+    "@types/node": "^22.0.0",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
   },
   "engines": {
-    "node": ">=22.0.0"
-  }
+    "node": ">=22.13.0"
+  },
+  "types": "./dist/index.d.ts"
 }

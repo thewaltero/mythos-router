@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.24.0-rc.1] - 2026-12-18
+
+### Added
+
+- Model-free discount demo, independently importable core SDK, and CLI acceptance suite.
+- Required changes and named outputs, optional tracked-source inspection and pre-apply checks in the built-in agent.
+- Git-backed text restore and opt-in private undo storage for prior uncommitted content.
+- Per-call model usage, check history, effective-state verification and a separate chain command.
+
+### Changed
+
+- Receipt verification without a target now checks the newest committed state per path. Use receipts history for the previous all-snapshots comparison.
+- Previews return planned status. Applying an incomplete undo fails. Failed command checks prevent batch promotion.
+- OpenAI and DeepSeek defaults, Claude request configuration, tier overrides, budget reservation and repair verification.
+- Node.js minimum is 22.13. MCP command checks require explicit server-side configuration. The composite action builds its selected revision instead of fetching npm latest.
+- Updated the build toolchain and added installed-package checks to CI.
+
 ## [1.23.0] - 2026.07.11
 
 ### Added

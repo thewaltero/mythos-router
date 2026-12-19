@@ -68,6 +68,7 @@ export function getCurrentBranch(cwd = process.cwd()): string {
     return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
       cwd,
       encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
   } catch {
     return 'unknown';
@@ -107,7 +108,9 @@ export function commitChanges(message: string, paths?: string[], cwd = process.c
   try {
     if (paths && paths.length > 0) {
       const uniquePaths = Array.from(new Set(paths.map(normalizeGitPath)));
-      execFileSync('git', ['add', '--', ...uniquePaths], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['--literal-pathspecs', 'add', '--', ...uniquePaths], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['--literal-pathspecs', 'commit', '--only', '-m', message, '--', ...uniquePaths], { cwd, stdio: 'ignore' });
+      return;
     } else {
       execFileSync('git', ['add', '-A'], { cwd, stdio: 'ignore' });
     }
@@ -122,7 +125,7 @@ export function commitChanges(message: string, paths?: string[], cwd = process.c
  */
 export function getLatestHash(cwd = process.cwd()): string {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf-8' }).trim();
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf-8', stdio: ['ignore','pipe','ignore'] }).trim();
   } catch {
     return 'unknown';
   }

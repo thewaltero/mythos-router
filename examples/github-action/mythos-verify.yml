@@ -1,26 +1,16 @@
 name: Mythos Verify
-
-on:
-  pull_request:
-
+on: pull_request
 permissions:
   contents: read
-  pull-requests: read
-
 jobs:
-  mythos-verify:
+  verify:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: thewaltero/mythos-router@REPLACE_WITH_REVIEWED_COMMIT_SHA
         with:
-          node-version: 22
-
-      - name: Run Mythos CI verification
-        run: npx -y mythos-router@latest verify --ci
+          node-version: '24'
+          json: 'true'

@@ -2,8 +2,15 @@
 
 ## Project Identity
 - **Name**: mythos-router
-- **Type**: CLI power tool (local-first, zero-slop)
-- **Stack**: TypeScript on Node.js 20+ (ESM, `tsx` for dev)
+- **Type**: Local verification CLI, SDK and MCP server
+- **Stack**: TypeScript on Node.js 22.13+ (ESM, `tsx` for dev)
+
+## Release checks
+
+Build with npm ci --ignore-scripts and npm run build. Run npm run test:release before tagging.
+Use the demo command for a real local smoke test. Keep proposal, promotion, test and receipt outcomes distinct.
+The inspection tool requires an explicit scope. Never enable MCP shell access automatically.
+Use receipts current for effective file state, receipts chain for integrity and receipts history for all historical comparisons.
 
 ## Architecture
 - `src/mcp-config.ts` - Paste-ready MCP client configuration helper
@@ -46,7 +53,7 @@
 6. **MEMORY.md is sacred** - never delete it, only append or compress via Dream
 7. The system prompt lives in `config.ts` - do not scatter prompt fragments
 8. **Budget defaults live in `config.ts`** - 500K tokens, 25 turns, 80% warning
-9. **Pricing constants live in `config.ts`** - update provider pricing there when model rates change
+9. **Model prices live in `src/providers/pricing.ts`** - update provider pricing there when model rates change
 10. **Dry-run mode** - all filesystem writes must check `dryRun` before mutating
 
 ## File Operation Protocol

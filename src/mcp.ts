@@ -11,7 +11,7 @@ import {
   readReceipt,
   readReceipts,
   verifyReceipt,
-  verifyReceiptIntegrity,
+  verifyReceiptIntegrity, verifyReceiptState,
 } from './receipts.js';
 import { planUndo, executeUndo } from './receipt-undo.js';
 import { runDoctor } from './doctor.js';
@@ -218,9 +218,11 @@ export const MCP_TOOLS: MCPTool[] = [
           type: 'boolean',
           description: 'Allow high-impact command-surface actions and deletes. Sensitive files remain blocked.',
         },
+        requireEdit: { type: 'boolean', description: 'Reject batches without a mutation.' },
+        requireCheck: { type: 'boolean', description: 'Require a trusted pre-apply check.' },
         check: {
           type: 'array',
-          description: 'Trusted shell command(s) to run in an isolated copy before applying. Changes are applied only if every check passes.',
+          description: 'Operator opt-in via MYTHOS_MCP_ALLOW_SHELL=1. Trusted commands to run in an isolated copy before applying. Changes are applied only if every check passes.',
           items: { type: 'string' },
         },
         runChecks: {
@@ -542,6 +544,12 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
     await reportProgress?.(5, 100, 'Parsing external-agent actions…');
     const rawInput = externalAgentInputFromArgs(args);
     const dryRun = optionalBoolean(args.dryRun, 'dryRun') ?? false;
+    if (!dryRun && args.check !== undefined && process.env.MYTHOS_MCP_ALLOW_SHELL !== '1') {
+      return toolError('Inline shell checks are disabled. Use operator-approved policy checks.');
+    }
+    if (!dryRun && args.runChecks && process.env.MYTHOS_MCP_ALLOW_POLICY_CHECKS !== '1') {
+      return toolError('Enable trusted policy commands at server launch with MYTHOS_MCP_ALLOW_POLICY_CHECKS=1.');
+    }
     const checks = dryRun ? [] : resolveSandboxChecks({
       check: optionalStringArray(args.check, 'check'),
       runChecks: optionalBoolean(args.runChecks, 'runChecks') ?? false,
@@ -564,6 +572,8 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
       agentId: optionalString(args.agentId, 'agentId'),
       modelId: optionalString(args.modelId, 'modelId'),
       checks,
+      requireEdit: optionalBoolean(args.requireEdit, 'requireEdit') ?? false,
+      requireCheck: !dryRun && (process.env.MYTHOS_MCP_REQUIRE_CHECK === '1' || !!args.check || optionalBoolean(args.requireCheck, 'requireCheck') === true),
       workspace,
     });
     await reportProgress?.(
@@ -612,6 +622,10 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
 
   receipts_verify: (args, workspace) => {
     const target = optionalString(args.target, 'target') ?? 'latest';
+    if (target === 'current' || target === 'chain') {
+      const report = verifyReceiptState(workspace.rootDir, target === 'chain');
+      return toolResult(report, !report.ok);
+    }
     const receipt = readReceipt(target, workspace.rootDir);
     if (!receipt) {
       return toolError(`Receipt not found: ${target}`, { target });
@@ -651,14 +665,13 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
 
     await reportProgress?.(40, 100, apply ? 'Planning and applying undo…' : 'Planning undo (preview)…');
     const plan = planUndo(receipt, { force, workspace });
-    // Fail closed on integrity unless force is set — mirrors CLI --force.
-    if (!plan.integrityOk && !force) {
+    if (!plan.integrityOk) {
       return toolResult({
         ok: false,
         applied: false,
         receiptId: receipt.id,
         plan,
-        error: 'Receipt integrity check failed. Pass force=true to plan/apply anyway.',
+        error: 'Receipt integrity check failed.',
       }, true);
     }
 

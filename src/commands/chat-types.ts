@@ -10,6 +10,11 @@
 import type { ReceiptProvider, ReceiptUsage } from '../receipts.js';
 
 export interface ChatOptions {
+  inspect?: string;
+  check?: string;
+  requireEdit?: boolean;
+  expect?: string[];
+  saveUndo?: boolean;
   mode?: 'chat' | 'run';
   effort?: string;
   maxTokens?: string;

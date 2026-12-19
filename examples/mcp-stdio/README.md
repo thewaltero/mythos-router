@@ -59,3 +59,9 @@ printf '%s\n' \
 ```
 
 You should see `swd_dry_run`, `swd_apply`, receipt tools, and skill tools in the response.
+
+## Operator settings
+
+The server accepts policy commands only when MYTHOS_MCP_ALLOW_POLICY_CHECKS=1 is set at launch and the client requests runChecks. Set MYTHOS_MCP_REQUIRE_CHECK=1 to refuse unchecked applies. The operator should review the project policy and the tests before enabling either setting. Leave MYTHOS_MCP_ALLOW_SHELL unset to reject client-supplied shell commands.
+
+Use receipts_verify with target current to verify the newest state per path, or target chain for local history integrity. The receipts_undo tool previews changes unless apply is true. Use tools/list for the complete tool inventory.

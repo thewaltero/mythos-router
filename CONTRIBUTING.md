@@ -9,15 +9,11 @@ Thanks for your interest in contributing. This guide covers human and AI-assiste
 ```bash
 git clone https://github.com/thewaltero/mythos-router.git
 cd mythos-router
-npm install
+npm ci --ignore-scripts
+npm run build
 ```
 
-Provider keys are only needed for `mythos chat` and `mythos run`.
-
-```bash
-cp .env.example .env
-# Add ANTHROPIC_API_KEY, OPENAI_API_KEY, or DEEPSEEK_API_KEY if you want model-backed chat/run.
-```
+Node.js 22.13+ and Git are required for the release suite. The built-in chat, run and memory compression features can use a provider key. See [provider configuration](docs/providers.md). Never commit provider credentials.
 
 Model-free SWD entry points such as `mythos swd apply` and `mythos mcp` do not require provider keys. External agents bring their own model/key and submit structured file actions to Mythos.
 

@@ -146,6 +146,16 @@ export interface ReceiptSummary {
   skills?: string[];
 }
 
+export interface ModelAttempt {
+  phase: 'initial' | 'inspect' | 'correction' | 'repair';
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  fallback: boolean;
+  pricing: 'listed' | 'fallback';
+}
+
 export interface SWDReceiptInput {
   request: string;
   summary: string;
@@ -155,6 +165,8 @@ export interface SWDReceiptInput {
   budget?: ReceiptBudget;
   skills?: ReceiptSkill[];
   test?: ReceiptTestResult;
+  checks?: Array<{ name: string; passed: boolean }>;
+  attempts?: ModelAttempt[];
   git?: {
     branch?: string;
     commit?: string;
@@ -186,6 +198,8 @@ export interface SWDReceipt {
     commit?: string;
   };
   test?: ReceiptTestResult;
+  checks?: Array<{ name: string; passed: boolean }>;
+  attempts?: ModelAttempt[];
   /**
    * Append-only hash-chain linkage. `seq` is the receipt's position in the
    * chain (genesis = 0); `prevHash` is the integrity hash of the receipt at
@@ -448,6 +462,8 @@ export function createSWDReceipt(input: SWDReceiptInput, rootDir = process.cwd()
   }
   if (input.git) base.git = input.git;
   if (input.test) base.test = input.test;
+  if (input.checks?.length) base.checks = input.checks;
+  if (input.attempts?.length) base.attempts = input.attempts;
 
   return withIntegrity(base);
 }
@@ -758,7 +774,12 @@ function isWithinReceiptsDir(dir: string, candidate: string): boolean {
 
 function receiptPathFor(target: string, rootDir = process.cwd()): string | null {
   const files = receiptFiles(rootDir);
-  if (target === 'latest') return files[0] ?? null;
+  if (target === 'latest') {
+    // IDs have second-resolution timestamps. Chain sequence orders rapid edits.
+    return files.map(file => ({file, record: readReceiptFile(file)}))
+      .sort((a,b) => ((b.record?.chain?.seq ?? -1) - (a.record?.chain?.seq ?? -1))
+        || (b.record?.timestamp ?? '').localeCompare(a.record?.timestamp ?? ''))[0]?.file ?? null;
+  }
 
   const dir = getReceiptsDir(rootDir);
   const id = target.endsWith('.json') ? target.slice(0, -5) : target;
@@ -862,7 +883,11 @@ export function verifyReceipt(receipt: SWDReceipt, rootDir = process.cwd()): Rec
     };
   }
 
-  const files = receipt.files.map((file): ReceiptFileVerification => {
+  return compareReceiptFiles(receipt.files, jail);
+}
+
+function compareReceiptFiles(entries: ReceiptFileResult[], jail: PathJail): ReceiptVerification {
+  const files = entries.map((file): ReceiptFileVerification => {
     const expected = file.expected;
 
     if (!expected) {
@@ -1157,3 +1182,43 @@ function isMissingPathError(error: unknown): error is NodeJS.ErrnoException {
 
 export const createReceipt = createSWDReceipt;
 export const saveReceipt = saveSWDReceipt;
+
+
+/** Verify all links once and compare only the newest committed state per path. */
+export function verifyReceiptState(rootDir = process.cwd(), chainOnly = false) {
+  const chain = verifyReceiptChain(getReceiptsDir(rootDir));
+  const errors: string[] = chain.ok ? [] : [chain.reason ?? 'Invalid receipt chain'];
+  const records = receiptFiles(rootDir).map(file => readReceiptFile(file));
+  const latest = new Map<string, ReceiptFileResult>();
+  const receipts = records.filter((r): r is SWDReceipt => !!r)
+    .sort((a, b) => ((b.chain?.seq ?? -1) - (a.chain?.seq ?? -1)) || b.timestamp.localeCompare(a.timestamp));
+  if (records.length !== receipts.length) errors.push('Unreadable receipt in store.');
+  if (chain.length !== receipts.filter(r => !!r.chain).length) errors.push('Receipt store changed during verification. Retry.');
+  for (const r of receipts) {
+    if (!verifyReceiptIntegrity(r)) { errors.push('Invalid receipt: ' + r.id); continue; }
+    if (!chainOnly && r.swd.recoveryRequired) errors.push('Review interrupted transaction: ' + r.id);
+    if (!r.swd.success || r.swd.rolledBack || chainOnly) continue;
+    for (const file of r.files) {
+      if (file.operation === 'READ' || file.status !== 'verified') continue;
+      const key = process.platform === 'win32' || process.platform === 'darwin' ? file.path.toLowerCase() : file.path;
+      if (!latest.has(key)) latest.set(key, file);
+    }
+  }
+  const files = errors.length ? [] : compareReceiptFiles([...latest.values()], new PathJail(rootDir)).files;
+  const byPath = new Map(files.map(f => [f.path, f]));
+  const summaries = receipts.map(r => {
+    const integrityOk = verifyReceiptIntegrity(r);
+    const current = r.files.filter(f => latest.get(process.platform === 'win32' || process.platform === 'darwin'
+      ? f.path.toLowerCase() : f.path) === f).map(f => byPath.get(f.path)).filter(Boolean);
+    return { id:r.id, integrityOk, ok:integrityOk && current.every(f => f?.status === 'ok'), files:current };
+  });
+  return { ok: !errors.length && files.every(f => f.status === 'ok'), count: records.length, chain, errors, files, receipts:summaries };
+}
+
+/** Catch pre-existing damage before writing, in addition to the locked check at append time. */
+export function assertReceiptStoreReady(rootDir: string): void {
+  const jail = new PathJail(rootDir);
+  jail.resolve(RECEIPTS_DIR + '/chain-head.json');
+  const chain = verifyReceiptChain(getReceiptsDir(rootDir));
+  if (!chain.ok) throw new Error('Receipt history needs review before applying edits: ' + chain.reason);
+}

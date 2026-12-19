@@ -73,7 +73,7 @@ export async function dreamCommand(options: {
         {
           role: 'user',
           content:
-            `You are the memory compression engine for mythos-router (Capybara tier).\n\n` +
+            `You are the memory compression engine for mythos-router.\n\n` +
             `Below are ${toCompress.length} log entries from the project's MEMORY.md.\n` +
             `Compress them into a concise summary that preserves:\n` +
             `1. Key architectural decisions made\n` +

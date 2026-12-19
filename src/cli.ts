@@ -10,16 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { chatCommand, runCommand } from './commands/chat.js';
 
-// ── Suppress Node.js experimental warnings (SQLite) ─────────
-// These leak into terminal output and break polished CLI feel.
-const originalEmit = process.emit.bind(process);
-// @ts-ignore — intentional override to filter warnings
-process.emit = function (event: string, ...args: unknown[]) {
-  if (event === 'warning' && (args[0] as { name?: string })?.name === 'ExperimentalWarning') {
-    return false;
-  }
-  return originalEmit(event, ...args);
-};
 import { verifyCommand } from './commands/verify.js';
 import { dreamCommand } from './commands/dream.js';
 import { statsCommand } from './commands/stats.js';
@@ -33,6 +23,7 @@ import { mcpCommand } from './commands/mcp.js';
 import { runsCommand } from './commands/runs.js';
 import { policyCommand } from './commands/policy.js';
 import { doctorCommand } from './commands/doctor.js';
+import { demoCommand } from './commands/demo.js';
 import {
   DEFAULT_MAX_TOKENS_PER_SESSION,
   DEFAULT_MAX_TURNS,
@@ -64,16 +55,16 @@ process.on('uncaughtExceptionMonitor', restoreCursor);
 
 program
   .name('mythos')
-  .description(
-    'Capybara-tier CLI router — Claude Opus 4.8 with Adaptive Thinking, ' +
-    'Strict Write Discipline, and Self-Healing Memory.',
-  )
+  .description(pkg.description)
   .version(pkg.version);
+
+program.command('demo').description('Try two checked changes in a temporary project without an API key')
+  .option('--json', 'Print machine-readable results').action(demoCommand);
 
 // ── mythos chat ──────────────────────────────────────────────
 program
   .command('chat')
-  .description('Interactive chat with the Capybara thinking protocol')
+  .description('Interactive coding session with verified file actions')
   .option(
     '-e, --effort <level>',
     'Thinking effort: high (default), medium, low',
@@ -81,7 +72,7 @@ program
   )
   .option(
     '--max-tokens <n>',
-    `Max tokens per session (default: ${DEFAULT_MAX_TOKENS_PER_SESSION.toLocaleString()})`,
+    `Soft token budget per session (default: ${DEFAULT_MAX_TOKENS_PER_SESSION.toLocaleString()})`,
     String(DEFAULT_MAX_TOKENS_PER_SESSION),
   )
   .option(
@@ -103,7 +94,7 @@ program
   )
   .option(
     '-b, --branch <name>',
-    'Run session in a new git branch for sandboxed reasoning',
+    'Run session in a new git branch for isolated history',
   )
   .option(
     '-t, --test-cmd <cmd>',
@@ -111,7 +102,7 @@ program
   )
   .option(
     '--max-test-retries <n>',
-    'Maximum number of times Claude can attempt to fix failing tests',
+    'Maximum number of times the agent can attempt to fix failing tests',
     '3',
   )
   .option(
@@ -124,7 +115,7 @@ program
   )
   .option(
     '--provider <id>',
-    'Force provider for chat/run: anthropic, openai, or deepseek',
+    'Force provider for chat/run: anthropic, openai, deepseek or surplus',
   )
   .option(
     '--no-fallback',
@@ -136,12 +127,17 @@ program
   )
   .option(
     '--escalate',
-    'Verified cost-router: run at --effort, then climb one model tier per correction turn only when SWD verification fails',
+    'Raise the requested effort on write or test failures (provider support varies)',
   )
   .option(
     '--escalate-to <level>',
     'Ceiling tier for --escalate: high (default), medium, low',
   )
+  .option('--save-undo', 'Retain previous UTF-8 content privately under the user home for undo')
+  .option('--require-edit', 'Fail if no verified file mutation is produced')
+  .option('--expect <path>', 'Require a changed output file, repeatable', (v: string, a: string[]) => [...a, v], [])
+  .option('--check <command>', 'Run a trusted check in a temporary project copy before each apply')
+  .option('--inspect <dir>', 'Allow bounded list, search and read tools below this project directory (enables --tools)')
   .option(
     '--tools',
     'Use native provider tool-calling for file operations instead of text FILE_ACTION blocks (Anthropic/OpenAI; auto-falls back to text)',
@@ -168,7 +164,7 @@ program
   )
   .option(
     '--max-tokens <n>',
-    `Max tokens for this run (default: ${DEFAULT_MAX_TOKENS_PER_SESSION.toLocaleString()})`,
+    `Soft token budget for this run (default: ${DEFAULT_MAX_TOKENS_PER_SESSION.toLocaleString()})`,
     String(DEFAULT_MAX_TOKENS_PER_SESSION),
   )
   .option(
@@ -189,7 +185,7 @@ program
   )
   .option(
     '-b, --branch <name>',
-    'Run in a new git branch for sandboxed reasoning',
+    'Run in a new git branch for isolated history',
   )
   .option(
     '-t, --test-cmd <cmd>',
@@ -197,7 +193,7 @@ program
   )
   .option(
     '--max-test-retries <n>',
-    'Maximum number of times Claude can attempt to fix failing tests',
+    'Maximum number of times the agent can attempt to fix failing tests',
     '3',
   )
   .option(
@@ -210,7 +206,7 @@ program
   )
   .option(
     '--provider <id>',
-    'Force provider for chat/run: anthropic, openai, or deepseek',
+    'Force provider for chat/run: anthropic, openai, deepseek or surplus',
   )
   .option(
     '--no-fallback',
@@ -218,12 +214,17 @@ program
   )
   .option(
     '--escalate',
-    'Verified cost-router: run at --effort, then climb one model tier per correction turn only when SWD verification fails',
+    'Raise the requested effort on write or test failures (provider support varies)',
   )
   .option(
     '--escalate-to <level>',
     'Ceiling tier for --escalate: high (default), medium, low',
   )
+  .option('--save-undo', 'Retain previous UTF-8 content privately under the user home for undo')
+  .option('--require-edit', 'Fail if no verified file mutation is produced')
+  .option('--expect <path>', 'Require a changed output file, repeatable', (v: string, a: string[]) => [...a, v], [])
+  .option('--check <command>', 'Run a trusted check in a temporary project copy before each apply')
+  .option('--inspect <dir>', 'Allow bounded list, search and read tools below this project directory (enables --tools)')
   .option(
     '--tools',
     'Use native provider tool-calling for file operations instead of text FILE_ACTION blocks (Anthropic/OpenAI; auto-falls back to text)',
@@ -239,6 +240,9 @@ program
   .option('--file <path>', 'Read external-agent FILE_ACTION or JSON input from a file')
   .option('--json', 'Print machine-readable JSON output')
   .option('--dry-run', 'Verify the plan without writing files or receipts')
+  .option('--save-undo', 'Retain previous UTF-8 content privately under the user home for undo')
+  .option('--require-edit', 'Require at least one actual mutation')
+  .option('--require-check', 'Reject unchecked apply requests')
   .option('--no-rollback', 'Disable rollback on failed verification')
   .option('--no-receipt', 'Do not save a SWD receipt')
   .option('--allow-risky', 'Allow high-impact actions that normally require human confirmation; sensitive files remain blocked')
@@ -336,7 +340,7 @@ program
 program
   .command('receipts')
   .description('List, inspect, verify, and undo SWD trust receipts')
-  .argument('[action]', 'list | show | verify | undo | latest')
+  .argument('[action]', 'list | show | verify | chain | current | history | undo | latest')
   .argument('[target]', 'receipt id or latest')
   .option('-n, --limit <n>', 'Number of receipts to show when listing', '10')
   .option('--json', 'Print machine-readable JSON')
@@ -344,7 +348,7 @@ program
   .option('--markdown', 'Print a PR-ready Markdown receipt summary for show/latest')
   .option('--pr', 'Alias for --markdown')
   .option('--yes', 'Apply the undo (without this flag, undo only previews)')
-  .option('--force', 'Undo even if the receipt drifted or its integrity hash fails')
+  .option('--force', 'Allow undo of drifted creations with a valid receipt')
   .action(receiptsCommand);
 
 // Mythos skill pack management
@@ -392,5 +396,8 @@ if (process.argv.length <= 2) {
   console.log(BANNER);
   program.help();
 } else {
-  program.parseAsync();
+  program.parseAsync().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
 }

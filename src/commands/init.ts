@@ -16,7 +16,7 @@ import { projectPolicyTemplate } from '../project-policy.js';
 import { resolveWorkspace, type WorkspaceContext } from '../workspace.js';
 
 // ── Constants ────────────────────────────────────────────────
-const MIN_NODE_MAJOR = 20;
+const MIN_NODE_MAJOR = 22;
 
 // ── Environment Validation ───────────────────────────────────
 interface EnvCheck {
@@ -35,10 +35,10 @@ function checkEnvironment(rootDir: string): EnvCheck[] {
   const minor = parseInt(nodeVersion.split('.')[1]!, 10);
   checks.push({
     label: 'Node.js',
-    ok: major >= MIN_NODE_MAJOR,
+    ok: major > MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor >= 13),
     detail: nodeVersion,
-    hint: major < MIN_NODE_MAJOR
-      ? `Requires Node.js >= ${MIN_NODE_MAJOR}. Current: ${nodeVersion}. Upgrade: https://nodejs.org`
+    hint: major < MIN_NODE_MAJOR || (major === MIN_NODE_MAJOR && minor < 13)
+      ? `Requires Node.js >= 22.13.0. Current: ${nodeVersion}. Upgrade: https://nodejs.org`
       : undefined,
   });
 
@@ -231,7 +231,7 @@ export async function initCommand(options: InitOptions): Promise<void> {
   }
 
   if (envFatal) {
-    logError(`\nNode.js >= ${MIN_NODE_MAJOR} is required. Aborting.`);
+    logError(`\nNode.js >= 22.13.0 is required. Aborting.`);
     process.exit(1);
   }
 
@@ -319,7 +319,7 @@ export async function initCommand(options: InitOptions): Promise<void> {
   // Status line
   const statusLabel = checkOnly && missing > 0
     ? `${c.yellow}setup incomplete${c.reset}`
-    : hasAnyProvider ? `${c.green}ready${c.reset}` : `${c.yellow}ready for swd apply only (no model key set)${c.reset}`;
+    : hasAnyProvider ? `${c.green}ready${c.reset}` : `${c.yellow}ready for local verification (no model key set)${c.reset}`;
   console.log(`  ${c.dim}Status:${c.reset} ${statusLabel}`);
 
   console.log();
