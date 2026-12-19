@@ -106,27 +106,18 @@ export class AnthropicProvider implements BaseProvider {
     return MODELS.high;
   }
 
-  // ── Extended-thinking budget from effort level ───────────
-  // Opus / Sonnet / Fable / Mythos support extended thinking.
-  // Fable 5 keeps thinking on by default; do not send thinking:{type:'disabled'}.
-  // The real Anthropic Messages API expects
-  //   thinking: { type: 'enabled', budget_tokens: N }
-  // where budget_tokens is >= 1024 and STRICTLY less than max_tokens
-  // (the thinking budget is drawn from the max_tokens pool).
-  // 'low' effort — and any case without enough headroom for both a
-  // minimal think and a minimal answer — disables extended thinking.
-  private resolveThinking(
-    effort: string,
-    maxTokens: number,
-  ): { type: 'enabled'; budget_tokens: number } | undefined {
+  // Keep the request shape identical for streaming and non-streaming calls.
+  // Unknown overrides inherit the model's own defaults.
+  private thinkingRequest(model: string, effort: string, maxTokens: number) {
+    if (effort !== 'high' && effort !== 'medium' && effort !== 'low') return {};
+    if (/^claude-(?:(?:opus|sonnet|haiku|fable|mythos)-5|opus-4-[678]|sonnet-4-6)(?:-|$)/.test(model)) {
+      return { thinking: { type: 'adaptive' }, output_config: { effort } } as const;
+    }
+    if (!/^claude-(?:opus|sonnet)-4(?:-[15])?(?:-\d{8})?$/.test(model)) return {};
     const target = effort === 'high' ? 10_000 : effort === 'medium' ? 4_000 : 0;
-    if (target <= 0) return undefined;
-
-    // Reserve at least 1024 tokens for the actual answer.
     const budget = Math.min(target, maxTokens - 1024);
-    if (budget < 1024) return undefined;
-
-    return { type: 'enabled', budget_tokens: budget };
+    if (budget < 1024) return {};
+    return { thinking: { type: 'enabled', budget_tokens: budget } } as const;
   }
 
   // ── Streaming Message ────────────────────────────────────
@@ -148,12 +139,10 @@ export class AnthropicProvider implements BaseProvider {
 
     let stream;
     try {
-      const supportsThinking = /opus|sonnet|fable|mythos/i.test(model);
-      const thinking = supportsThinking ? this.resolveThinking(effort, maxTokens) : undefined;
       stream = await this.client.messages.stream({
         model,
         max_tokens: maxTokens,
-        ...(thinking ? { thinking } : {}),
+        ...this.thinkingRequest(model, effort, maxTokens),
         ...this.toolRequest(options),
         system: systemPrompt,
         messages: apiMessages,
@@ -262,12 +251,10 @@ export class AnthropicProvider implements BaseProvider {
 
     let response;
     try {
-      const supportsThinking = /opus|sonnet|fable|mythos/i.test(model);
-      const thinking = supportsThinking ? this.resolveThinking(effort, maxTokens) : undefined;
       response = await this.client.messages.create({
         model,
         max_tokens: maxTokens,
-        ...(thinking ? { thinking } : {}),
+        ...this.thinkingRequest(model, effort, maxTokens),
         ...this.toolRequest(options),
         system: systemPrompt,
         messages: apiMessages,

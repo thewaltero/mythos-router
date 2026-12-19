@@ -42,7 +42,7 @@ import {
 // TDD-healing helpers, each independently unit-tested.
 import { type ChatUI, TerminalUI, warnIfMalformedFileActionOutput } from './chat-ui.js';
 import type { ChatOptions, RunOptions, ReceiptContext } from './chat-types.js';
-import { resolveRunPrompt, normalizeRunOptions, formatElapsedMs } from './run-input.js';
+import { resolveRunPrompt, normalizeRunOptions, formatElapsedMs, parsePositiveInt } from './run-input.js';
 import {
   normalizeTestOutput,
   getTestFailureHint,
@@ -70,6 +70,32 @@ function getReceiptGitContext(rootDir: string): { branch?: string; commit?: stri
   return Object.keys(git).length > 0 ? git : undefined;
 }
 
+
+function plannedModel(provider: string | undefined, effort?: string): string {
+  if (provider === 'anthropic') return MODELS[effort ?? 'high'] || MODELS.high;
+  return provider ? 'configured provider model' : 'auto (selected per request)';
+}
+
+// Build a single end-of-turn receipt from successful writes. Never replace
+// a verified hash with a later, unverified read of the working directory.
+function includeRepair(batch: SWDRunResult, repair: SWDRunResult): void {
+  for (const next of repair.results) {
+    if (next.status !== 'verified' || next.action.operation === 'READ') continue;
+    const index = batch.results.findIndex(r => r.action.path === next.action.path);
+    if (index < 0) {
+      batch.results.push(next);
+      continue;
+    }
+    const first = batch.results[index]!;
+    const before = first.before;
+    const operation = !next.after?.exists ? 'DELETE'
+      : before?.exists ? 'MODIFY' : 'CREATE';
+    batch.results[index] = {
+      ...next, before, action: { ...next.action, operation },
+      detail: 'Final verified state after test repair. ' + next.detail,
+    };
+  }
+}
 
 // ── Chat Session Manager ─────────────────────────────────────
 export class ChatSession {
@@ -270,6 +296,7 @@ export class ChatSession {
 
     await this.enforceContextWindowGuard();
 
+    const turnBudgetStart = this.budget.status();
     const turnHistoryStart = this.history.length;
     let assistantRecorded = false;
     this.history.push({ role: 'user', content: input });
@@ -335,11 +362,7 @@ export class ChatSession {
           incomplete: response.metadata.incomplete,
           latencyMs: response.usage.latencyMs,
         },
-        usage: {
-          inputTokens: response.usage.inputTokens,
-          outputTokens: response.usage.outputTokens,
-        },
-      });
+      }, turnBudgetStart);
 
       // formatTokenUsage takes MythosResponse, so we map it here
       this.ui.log(`\n${formatTokenUsage({
@@ -513,7 +536,7 @@ export class ChatSession {
     return true;
   }
 
-  private async handleSWD(response: UnifiedResponse, userInput: string, receiptContext: ReceiptContext): Promise<boolean> {
+  private async handleSWD(response: UnifiedResponse, userInput: string, receiptContext: ReceiptContext, turnStart: Pick<ReturnType<SessionBudget['status']>, 'inputTokens' | 'outputTokens'>): Promise<boolean> {
     const responseText = response.text;
     const actions = this.extractActions(response);
     warnIfMalformedFileActionOutput(responseText, actions.length, this.ui);
@@ -578,12 +601,16 @@ export class ChatSession {
         this.ui.warn('Skipping test execution because SWD did not finish cleanly.');
         testResult = summarizeTestResult(this.options.testCmd, false, 0, 'skipped-swd-failed', '');
       } else {
-        testResult = await this.runTestHealingLoop(this.options.testCmd);
+        // Use a separate result array so the original verification stays intact.
+        finalResult = { ...finalResult, results: [...finalResult.results] };
+        testResult = await this.runTestHealingLoop(this.options.testCmd, finalResult);
       }
     }
 
     const status = finalResult.success ? '✅ verified' : `⚠️ ${finalResult.results.filter(r => r.status !== 'verified').length} issues`;
-    const summary = summarizeActions(responseText, userInput);
+    const summary = testResult && testResult.attempts > 1
+      ? finalResult.results.map(r => [r.action.operation, r.action.path].join(' ')).join(', ')
+      : summarizeActions(responseText, userInput);
     appendEntry(summary, status, false, this.workspace);
 
     // Append file metadata only after a fully successful, non-rolled-back SWD run.
@@ -592,6 +619,11 @@ export class ChatSession {
       this.appendFileMetadata(finalResult);
     }
 
+    const end = this.budget.status();
+    receiptContext.usage = {
+      inputTokens: end.inputTokens - turnStart.inputTokens,
+      outputTokens: end.outputTokens - turnStart.outputTokens,
+    };
     this.saveReceipt(userInput, summary, finalResult, receiptContext, testResult);
     return finalResult.success && !finalResult.rolledBack && (!testResult || testResult.passed);
   }
@@ -696,7 +728,7 @@ export class ChatSession {
         ? effortForCorrection(baseEffort, attempt, this.escalation)
         : (this.options.effort as EffortLevel);
       if (this.escalation.enabled && turnEffort !== baseEffort) {
-        this.ui.log(`${c.dim}↑ Escalating to ${turnEffort}-effort (${MODELS[turnEffort]}) after verification failure${c.reset}`);
+        this.ui.log(`${c.dim}Correction requested ${turnEffort} effort (${plannedModel(this.forceProvider, turnEffort)})${c.reset}`);
       }
 
       const failures = lastResult.results
@@ -792,11 +824,6 @@ export class ChatSession {
   }
 
   private async guardTestAttempt(cmd: string, attempts: number, lastOutput: string): Promise<ReceiptTestResult | null> {
-    if (!this.budget.check().ok) {
-      this.ui.warn('TDD loop aborted — budget exhausted.');
-      return summarizeTestResult(cmd, false, attempts, 'budget-exhausted', lastOutput);
-    }
-
     if (!(await this.ensureTestCommandIsStillTrusted(cmd))) {
       this.ui.warn('Skipping test command until the user reviews command-affecting changes.');
       return summarizeTestResult(cmd, false, attempts, 'skipped-command-surface-review', lastOutput);
@@ -875,6 +902,7 @@ export class ChatSession {
     cmd: string,
     attempts: number,
     lastOutput: string,
+    batch: SWDRunResult,
   ): Promise<ReceiptTestResult | null> {
     const actions = this.extractActions(response);
     warnIfMalformedFileActionOutput(response.text, actions.length, this.ui);
@@ -912,30 +940,32 @@ export class ChatSession {
       return summarizeTestResult(cmd, false, attempts, 'swd-failed', lastOutput);
     }
 
-    this.appendFileMetadata(fixResult);
+    includeRepair(batch, fixResult);
     return null;
   }
 
-  private async generateAndApplyTestFix(cmd: string, output: string, attempts: number): Promise<ReceiptTestResult | null> {
+  private async generateAndApplyTestFix(cmd: string, output: string, attempts: number, batch: SWDRunResult): Promise<ReceiptTestResult | null> {
     const hint = getTestFailureHint(output);
     this.ui.log(`${c.dim}Analyzing failure and generating fix...${c.reset}`);
 
     const prompt = buildTestFailurePrompt(cmd, output, hint);
     const response = await this.requestTestFix(prompt);
-    return this.applyTestFixResponse(response, cmd, attempts, output);
+    return this.applyTestFixResponse(response, cmd, attempts, output, batch);
   }
 
-  private async runTestHealingLoop(cmd: string): Promise<ReceiptTestResult> {
-    const maxRetries = parseInt(this.options.maxTestRetries || '3', 10);
+  private async runTestHealingLoop(cmd: string, batch: SWDRunResult): Promise<ReceiptTestResult> {
+    // The limit counts model repairs. Each repair needs a subsequent local check.
+    const maxRetries = parsePositiveInt(this.options.maxTestRetries, 3);
+    const maxChecks = maxRetries + 1;
     let lastOutput = '';
     let lastFailureCount = Infinity;
     let attempts = 0;
 
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    for (let attempt = 1; attempt <= maxChecks; attempt++) {
       const guardedResult = await this.guardTestAttempt(cmd, attempts, lastOutput);
       if (guardedResult) return guardedResult;
 
-      const testResult = await this.runTestAttempt(cmd, attempt, maxRetries);
+      const testResult = await this.runTestAttempt(cmd, attempt, maxChecks);
       attempts = attempt;
 
       if (testResult.passed) {
@@ -950,7 +980,14 @@ export class ChatSession {
       lastOutput = testResult.output;
       lastFailureCount = this.warnIfTestRegression(attempt, testResult.output, lastFailureCount);
 
-      const fixResult = await this.generateAndApplyTestFix(cmd, testResult.output, attempts);
+      if (attempt === maxChecks) break;
+      // Local checks consume no model budget. Gate the next model call only.
+      if (!this.budget.check().ok) {
+        this.ui.warn('TDD loop aborted — budget exhausted.');
+        return summarizeTestResult(cmd, false, attempts, 'budget-exhausted', lastOutput);
+      }
+
+      const fixResult = await this.generateAndApplyTestFix(cmd, testResult.output, attempts, batch);
       if (fixResult) return fixResult;
     }
 
@@ -1066,7 +1103,7 @@ export async function chatCommand(options: ChatOptions): Promise<void> {
   const snap = session.budget.status();
   const cardConfig: SessionCardConfig = {
     provider: session.forceProvider ?? 'auto',
-    model: MODELS[options.effort ?? 'high'] || MODELS.high,
+    model: plannedModel(session.forceProvider, options.effort),
     dryRun: options.dryRun === true,
     budgetEnabled: options.budget !== false,
     branch: sandboxBranch || (repo ? getCurrentBranch(workspace.rootDir) : 'none'),
@@ -1165,7 +1202,7 @@ export async function chatCommand(options: ChatOptions): Promise<void> {
       const currentSnap = session.budget.status();
       const statusCard: SessionCardConfig = {
         provider: session.forceProvider ?? 'auto',
-        model: MODELS[options.effort ?? 'high'] || MODELS.high,
+        model: plannedModel(session.forceProvider, options.effort),
         dryRun: options.dryRun === true,
         budgetEnabled: options.budget !== false,
         branch: sandboxBranch || (currentRepo ? getCurrentBranch(workspace.rootDir) : 'none'),
@@ -1246,7 +1283,7 @@ export async function runCommand(prompt: string, options: RunOptions): Promise<v
   const snap = session.budget.status();
   const cardConfig: SessionCardConfig = {
     provider: session.forceProvider ?? 'auto',
-    model: MODELS[runOptions.effort ?? 'high'] || MODELS.high,
+    model: plannedModel(session.forceProvider, runOptions.effort),
     dryRun: runOptions.dryRun === true,
     budgetEnabled: runOptions.budget !== false,
     branch: sandboxBranch || (repo ? getCurrentBranch(workspace.rootDir) : 'none'),
