@@ -81,7 +81,7 @@
     "url": "https://github.com/thewaltero/mythos-router/issues"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.22.0",
+    "@anthropic-ai/sdk": "1.23.0",
     "commander": "15.1.0"
   },
   "devDependencies": {
